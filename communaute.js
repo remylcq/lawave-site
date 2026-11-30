@@ -603,6 +603,7 @@ const BD = {
   studioDemandeStatut: (id, statut) => rpc('com_studio_demande_statut', { p_id: id, p_statut: statut }),
   studioModifier:  (id, donnees) => rpc('com_studio_modifier', { p_id: id, p: donnees }),
   studioGerant:    (id, pseudo) => rpc('com_studio_gerant_definir', { p_id: id, p_pseudo: pseudo }),
+  studioSupprimer: (id) => rpc('com_studio_supprimer', { p_id: id }),
   lire:            (id)     => rpc('com_lire', { p_conversation: id }),
 
   publier:     (a)   => rpc('com_publier', a),
@@ -837,7 +838,7 @@ function ouvrirDialogue(o){
       <div class="com-dialogue-corps">${o.corps || ''}</div>
       <div class="com-dialogue-pied">
         ${(o.boutons || []).map(b => `
-          <button type="button" class="com-btn ${b.primaire ? 'com-btn-plein' : 'com-btn-fantome'}${b.danger ? ' danger' : ''}"
+          <button type="button" class="com-btn ${b.primaire ? 'com-btn-plein' : 'com-btn-fantome'}${b.danger ? ' danger' : ''}${b.classe ? ' ' + attr(b.classe) : ''}"
                   data-valeur="${attr(b.valeur)}">${esc(b.libelle)}</button>`).join('')}
       </div>`;
 
@@ -6362,6 +6363,7 @@ VUES.studios = {
         </div>
         <p class="com-dialogue-erreur" data-d="erreur" hidden></p>`,
       boutons: [
+        ...(creation ? [] : [{ libelle: 'Supprimer le studio', valeur: 'suppr', danger: true, classe: 'st-btn-suppr' }]),
         { libelle: 'Annuler', valeur: 'non' },
         { libelle: creation ? 'Proposer le studio' : 'Enregistrer', valeur: 'ok', primaire: true }
       ],
@@ -6492,6 +6494,7 @@ VUES.studios = {
       },
       lire: (boite, valeur) => {
 
+        if(valeur === 'suppr') return { suppr: true };
         if(valeur !== 'ok') return null;
 
         const message = (t) => { const e = $('[data-d="erreur"]', boite); e.textContent = t; e.hidden = false; return false; };
@@ -6528,6 +6531,8 @@ VUES.studios = {
       }
     });
 
+    if(r && r.suppr){ VUES.studios.supprimer(V, s); return; }
+
     if(!r || !r.donnees) return;
 
     try{
@@ -6555,6 +6560,25 @@ VUES.studios = {
       const V2 = V && V.nom === 'studios' ? V : null;
       if(V2){ V2.positions = null; VUES.studios.charger(V2); VUES.studios.chargerMes(V2); }
 
+    }catch(e){
+      toastErreur(e);
+    }
+  },
+
+  // Supprimer un studio : son gérant, celui qui l'a proposé, ou l'équipe (la base vérifie).
+  async supprimer(V, s){
+
+    const ok = await confirmer('Supprimer « ' + (s.nom || 'ce studio') + ' » ?',
+      'Le studio, ses tarifs, ses avis et les demandes de réservation reçues seront supprimés pour tout le monde. Cette action est définitive.',
+      'Supprimer', true);
+
+    if(!ok) return;
+
+    try{
+      await BD.studioSupprimer(s.id);
+      toast('Studio supprimé', { duree: 2200 });
+      const V2 = V && V.nom === 'studios' ? V : null;
+      if(V2){ V2.positions = null; VUES.studios.charger(V2); VUES.studios.chargerMes(V2); VUES.studios.chargerAValider(V2); }
     }catch(e){
       toastErreur(e);
     }
@@ -11047,6 +11071,8 @@ const FEUILLE = String.raw`
 .com-dialogue-large .com-dialogue-corps{padding:6px 28px 26px;}
 .com-dialogue-sans-pied .com-dialogue-pied{display:none;}
 .st-dialogue-fiche, .st-dialogue-form, .st-dialogue-demande{color-scheme:dark;}
+.st-dialogue-form .com-dialogue-pied{flex-wrap:wrap;}
+.st-dialogue-form .st-btn-suppr{margin-right:auto;}
 .com-dialogue.st-dialogue-fiche{width:min(1000px, 100%);}
 .st-fiche{display:grid; grid-template-columns:minmax(0, 1.05fr) minmax(0, 1fr); gap:30px; align-items:start;}
 .st-fiche-media{position:sticky; top:0; display:flex; flex-direction:column; gap:10px;}
