@@ -393,8 +393,9 @@
 
     const fond = document.createElement('div');
     fond.className = 'intro-globe';
-    fond.setAttribute('aria-hidden', 'true');
-    fond.innerHTML = '<canvas></canvas><h2 class="intro-globe-titre">La carte des artistes</h2><p class="intro-globe-passer"><span>Maintiens appuyé 3 secondes pour passer</span><i><b></b></i></p>';
+    fond.innerHTML = '<canvas aria-hidden="true"></canvas><h2 class="intro-globe-titre">La carte des artistes</h2>'
+      + '<button type="button" class="intro-globe-x" aria-label="Passer l\'animation" title="Passer l\'animation">'
+      + '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>';
 
     const canvas = fond.querySelector('canvas');
     const titre = fond.querySelector('.intro-globe-titre');
@@ -467,8 +468,7 @@
       ouvert = true;
 
       silence(rapide ? 150 : 900);
-      document.removeEventListener('keydown', debutMaintien, true);
-      document.removeEventListener('keyup', finMaintien, true);
+      document.removeEventListener('keydown', surTouche, true);
       observeur.disconnect();
 
       fond.querySelectorAll('.intro-globe-carte').forEach(c => { c.style.opacity = '0'; });
@@ -486,25 +486,9 @@
       });
     };
 
-    // Pour quitter, on reste appuyé 3 secondes (doigt, souris ou une touche) : un toucher par erreur ne coupe plus l'introduction.
-    const barre = fond.querySelector('.intro-globe-passer b');
-    let maintien = null;
-
-    function debutMaintien(ev){
-      if(ouvert || maintien) return;
-      if(ev.type === 'keydown' && (ev.repeat || ev.key === 'Tab' || ev.key === 'Shift')) return;
-      const anim = animate(barre, { scaleX: [0, 1], duration: 3000, ease: 'linear', onComplete: () => { maintien = null; passer(); } });
-      maintien = anim;
-      fond.classList.add('maintien');
-    }
-
-    function finMaintien(){
-      if(!maintien) return;
-      const a = maintien;
-      maintien = null;
-      try{ a.cancel(); }catch(x){}
-      fond.classList.remove('maintien');
-      animate(barre, { scaleX: 0, duration: 250, ease: 'outQuad' });
+    // Pour passer l'introduction : la petite croix en haut à droite (ou la touche Échap). Un toucher ailleurs ne la coupe pas.
+    function surTouche(ev){
+      if(ev.key === 'Escape') passer();
     }
 
     function passer(){
@@ -516,12 +500,8 @@
 
     let fini2 = false;
 
-    fond.addEventListener('pointerdown', debutMaintien);
-    fond.addEventListener('pointerup', finMaintien);
-    fond.addEventListener('pointercancel', finMaintien);
-    fond.addEventListener('pointerleave', finMaintien);
-    document.addEventListener('keydown', debutMaintien, true);
-    document.addEventListener('keyup', finMaintien, true);
+    fond.querySelector('.intro-globe-x').addEventListener('click', (ev) => { ev.stopPropagation(); passer(); });
+    document.addEventListener('keydown', surTouche, true);
 
     // Quitter la page pendant l'introduction l'arrête net.
     const page = document.getElementById('page-carte');
@@ -531,8 +511,7 @@
         fini2 = true;
         silence(150);
         observeur.disconnect();
-        document.removeEventListener('keydown', debutMaintien, true);
-      document.removeEventListener('keyup', finMaintien, true);
+        document.removeEventListener('keydown', surTouche, true);
         document.body.classList.remove('intro-globe-actif');
         fini = true;
         cancelAnimationFrame(image);
