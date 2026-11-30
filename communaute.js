@@ -5124,9 +5124,16 @@ function prixStudioHtml(s){
 
   if(s.tarif_heure == null) return '<span class="st-prix st-prix-vide">Tarifs sur la fiche</span>';
 
-  return s.tarif_heure_promo != null
+  const prix = s.tarif_heure_promo != null
     ? `<span class="st-prix"><s>${s.tarif_heure}</s><b>${s.tarif_heure_promo}</b><small>€/h</small></span>`
     : `<span class="st-prix"><small>dès</small><b>${s.tarif_heure}</b><small>€/h</small></span>`;
+
+  // La formule du « dès X €/h » a une durée minimale : « Séance de 2h minimum », en petit sous le prix.
+  const min = Number(s.duree_min);
+
+  return min >= 2
+    ? `<span class="st-prix-bloc">${prix}<small class="st-min">Séance de ${min}h minimum</small></span>`
+    : prix;
 }
 
 function studioCarteHtml(s, i){
@@ -10957,6 +10964,8 @@ const FEUILLE = String.raw`
 .st-prix s{font-size:14px; color:var(--muted);}
 .st-card.en-promo .st-prix b, .st-fiche-ligne .st-prix b{color:#6fe0ae;}
 .st-prix-vide{font-size:13.5px; color:var(--muted);}
+.st-prix-bloc{display:inline-flex; flex-direction:column; align-items:flex-start; gap:1px; flex:none;}
+.st-min{font-size:11.5px; line-height:1.3; color:var(--muted); letter-spacing:.01em;}
 .st-services{display:flex; flex-wrap:wrap; gap:6px;}
 .st-services.plein{justify-content:flex-start;}
 .st-puce{display:inline-flex; align-items:center; gap:5px; padding:4px 10px; border-radius:99px; font-size:12px; font-weight:500; color:var(--ink-soft); background:rgba(255,255,255,0.06);}
