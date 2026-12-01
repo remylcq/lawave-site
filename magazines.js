@@ -21,7 +21,9 @@
   const TABLE = 'magazines';
   const BUCKET = 'magazines';
   const COULEUR_DEFAUT = '#1489DE';
-  const LARGEUR_MAX = 1600;
+  const LARGEUR_MAX = 2800;
+  const QUALITE = 0.93;
+  const POIDS_MAX = 7.5 * 1024 * 1024;
   const PAGES_MAX = 60;
 
   const esc = (t) => escapeHtml(t == null ? '' : t);
@@ -119,6 +121,7 @@
     .mag-lecteur.ouvert{opacity:1;}
     .mag-haut{position:absolute; top:0; left:0; right:0; display:flex; align-items:center; gap:14px; padding:max(14px, env(safe-area-inset-top)) 16px 10px 22px; z-index:6;}
     .mag-haut h3{margin:0; flex:1; min-width:0; font:600 15px/1.3 'Space Grotesk', 'Inter', sans-serif; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;}
+    .mag-artiste{color:#9bd8ff; text-decoration:underline; text-underline-offset:2px;}
     .mag-haut h3 small{display:block; font:400 12.5px/1.3 'Inter', sans-serif; color:rgba(255,255,255,.6);}
     .mag-compteur{font:500 13px/1 'IBM Plex Mono', monospace; color:rgba(255,255,255,.75); white-space:nowrap;}
     .mag-btn{
@@ -161,10 +164,23 @@
     .mag-pied{display:flex; align-items:center; justify-content:center; gap:14px; margin-top:22px; padding-bottom:max(10px, env(safe-area-inset-bottom)); z-index:6;}
     .mag-vol{position:fixed; z-index:9600; margin:0; border-radius:3px 7px 7px 3px; object-fit:cover; box-shadow:0 24px 60px rgba(0,0,0,.55); transition:left .6s cubic-bezier(.2,.8,.2,1), top .6s cubic-bezier(.2,.8,.2,1), width .6s cubic-bezier(.2,.8,.2,1), height .6s cubic-bezier(.2,.8,.2,1); pointer-events:none;}
 
-    .mag-zoom{position:absolute; inset:0; z-index:9; display:none; background:rgba(3,5,8,.94); overflow:auto; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y pinch-zoom;}
+    /* Agrandissement : l'image se déplace et grossit par transformation (pincement, molette, glissé, double clic ou double touche). */
+    .mag-zoom{position:absolute; inset:0; z-index:9; display:none; background:rgba(3,5,8,.96);}
     .mag-zoom.ouvert{display:block;}
-    .mag-zoom img{display:block; width:min(2200px, 210vw); max-width:none; margin:64px auto 40px; height:auto; border-radius:4px; cursor:zoom-out;}
-    .mag-zoom .mag-btn{position:fixed; top:max(14px, env(safe-area-inset-top)); right:16px; z-index:10;}
+    .mag-toile{position:absolute; inset:0; overflow:hidden; touch-action:none; cursor:zoom-in; -webkit-user-select:none; user-select:none;}
+    .mag-toile.zoome{cursor:grab;}
+    .mag-toile.saisi{cursor:grabbing;}
+    .mag-toile img{position:absolute; left:0; top:0; max-width:none; transform-origin:0 0; will-change:transform; border-radius:3px; pointer-events:none; -webkit-user-drag:none; box-shadow:0 20px 70px rgba(0,0,0,.6);}
+    .mag-toile.anim img{transition:transform .28s cubic-bezier(.2,.8,.2,1);}
+    .mag-zoom > .mag-btn{position:fixed; top:max(14px, env(safe-area-inset-top)); right:16px; z-index:10;}
+    .mag-zbarre{position:fixed; left:50%; bottom:max(18px, env(safe-area-inset-bottom)); transform:translateX(-50%); z-index:10; display:flex; align-items:center; gap:6px; padding:6px;
+      border-radius:999px; background:rgba(10,14,20,.78); -webkit-backdrop-filter:blur(14px); backdrop-filter:blur(14px); border:1px solid rgba(255,255,255,.16);}
+    .mag-zpct{all:unset; box-sizing:border-box; min-width:64px; height:44px; line-height:44px; text-align:center; cursor:pointer; color:#fff; font:500 13px/44px 'IBM Plex Mono', monospace; border-radius:22px;}
+    .mag-zpct:hover{background:rgba(255,255,255,.1);}
+    .mag-zpct:focus-visible{outline:2px solid #9bd8ff; outline-offset:2px;}
+    .mag-zaide{position:fixed; left:50%; bottom:calc(max(18px, env(safe-area-inset-bottom)) + 62px); transform:translateX(-50%); z-index:10; padding:8px 14px; border-radius:999px; pointer-events:none;
+      background:rgba(10,14,20,.78); color:rgba(255,255,255,.85); font:500 13px/1.2 'Inter', sans-serif; white-space:nowrap; transition:opacity .6s;}
+    .mag-zaide.part{opacity:0;}
 
     @media (prefers-reduced-motion: reduce){
       .mag-lecteur{transition:opacity .15s;}
@@ -192,6 +208,14 @@
     .mag-grille{display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:14px;}
     .mag-champ{display:grid; gap:6px; font-size:13px; color:var(--ink-soft, #cfd6df);}
     .mag-champ.large{grid-column:1 / -1;}
+    .mag-artiste-champ{position:relative;}
+    .mag-sugg{display:grid; gap:2px; padding:4px; border-radius:10px; background:rgba(255,255,255,.05); border:1px solid rgba(255,255,255,.12);}
+    .mag-sugg[hidden], .mag-lie[hidden]{display:none;}
+    .mag-sugg button{all:unset; box-sizing:border-box; display:flex; justify-content:space-between; gap:10px; padding:9px 10px; border-radius:7px; cursor:pointer; font-size:14px;}
+    .mag-sugg button:hover, .mag-sugg button:focus-visible{background:rgba(20,137,222,.22);}
+    .mag-sugg small{color:var(--muted, rgba(255,255,255,.55));}
+    .mag-lie{display:flex; align-items:center; justify-content:space-between; gap:10px; font-size:13px; padding:8px 10px; border-radius:8px; background:rgba(20,137,222,.14);}
+    .mag-lie button{all:unset; cursor:pointer; text-decoration:underline; font-size:12.5px;}
     .mag-champ input[type=color]{width:64px; height:40px; padding:2px; cursor:pointer;}
     .mag-coche{display:flex; align-items:center; gap:10px; font-size:14px;}
     .mag-couv{display:flex; align-items:center; gap:14px; flex-wrap:wrap;}
@@ -228,7 +252,9 @@
   const ICONES = {
     croix: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
     gauche: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
-    droite: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>'
+    droite: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5l7 7-7 7"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>',
+    moins: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>'
   };
 
   // ---------------------------------------------------------------------
@@ -258,7 +284,7 @@
 
     const { data, error } = await supabaseClient
       .from(TABLE)
-      .select('id,title,subtitle,artist_name,cover_url,page_urls,spine_color,release_date,position')
+      .select('id,title,subtitle,artist_name,artist_handle,cover_url,page_urls,spine_color,release_date,position')
       .eq('is_published', true)
       .order('position', { ascending: true })
       .order('release_date', { ascending: false, nullsFirst: false });
@@ -272,15 +298,23 @@
   // La rangée (page Contenu)
   // ---------------------------------------------------------------------
 
+  // L'artiste du site lié à l'interview : un lien vers sa page quand elle existe encore, sinon son nom seul.
+  function lienArtiste(m){
+    const h = m.artist_handle;
+    const connu = h && typeof artistsByHandle !== 'undefined' && artistsByHandle && artistsByHandle[h];
+    return connu
+      ? '<a class="mag-artiste" href="#artiste/' + encodeURIComponent(h) + '">' + esc(m.artist_name) + '</a>'
+      : esc(m.artist_name);
+  }
+
   function livreHtml(m, i){
 
     const pages = (m.page_urls || []).length;
     const epaisseur = Math.max(14, Math.min(38, 12 + pages * 0.75));
-    const lien = (m.artist_name ? m.artist_name + ' · ' : '') + m.title;
 
     return `
       <div class="mag-item">
-        <button type="button" class="mag-livre" data-i="${i}" aria-label="${attr('Lire « ' + m.title + ' »' + (m.artist_name ? ', interview de ' + m.artist_name : ''))}"
+        <button type="button" class="mag-livre" data-i="${i}" title="${attr(m.title)}" aria-label="${attr('Lire « ' + m.title + ' »' + (m.artist_name ? ', interview de ' + m.artist_name : ''))}"
                 style="--tranche:${attr(couleurSure(m.spine_color))}; --me:${epaisseur.toFixed(1)}px;">
           <span class="mag-corps" aria-hidden="true">
             <span class="mag-fond"></span>
@@ -293,11 +327,6 @@
           </span>
           <span class="mag-ombre" aria-hidden="true"></span>
         </button>
-        <span class="mag-legende" title="${attr(lien)}">
-          <b>${esc(m.title)}</b>
-          ${m.artist_name ? `<span>${esc(m.artist_name)}</span>` : ''}
-          ${m.release_date ? `<span>${esc(dateLisible(m.release_date))}</span>` : ''}
-        </span>
       </div>`;
   }
 
@@ -400,7 +429,7 @@
 
     racine.innerHTML = `
       <div class="mag-haut">
-        <h3>${esc(m.title)}${m.artist_name ? `<small>Interview de ${esc(m.artist_name)}</small>` : ''}</h3>
+        <h3>${esc(m.title)}${m.artist_name ? `<small>Interview de ${lienArtiste(m)}</small>` : ''}</h3>
         <span class="mag-compteur" aria-live="polite"></span>
         <button type="button" class="mag-btn" data-a="fermer" aria-label="Fermer la lecture">${ICONES.croix}</button>
       </div>
@@ -410,7 +439,14 @@
         <button type="button" class="mag-btn" data-a="suiv" aria-label="Page suivante">${ICONES.droite}</button>
       </div>
       <div class="mag-zoom" aria-label="Page agrandie">
+        <div class="mag-toile"></div>
         <button type="button" class="mag-btn" data-a="dezoomer" aria-label="Fermer l'agrandissement">${ICONES.croix}</button>
+        <div class="mag-zbarre">
+          <button type="button" class="mag-btn" data-a="zmoins" aria-label="Dézoomer">${ICONES.moins}</button>
+          <button type="button" class="mag-zpct" data-a="zreset" aria-label="Taille d'origine">100 %</button>
+          <button type="button" class="mag-btn" data-a="zplus" aria-label="Zoomer">${ICONES.plus}</button>
+        </div>
+        <div class="mag-zaide"></div>
       </div>`;
 
     document.body.appendChild(racine);
@@ -578,28 +614,210 @@
     }
 
     // ----- Agrandir une page -----
+    //
+    // L'image est posée à sa taille « ajustée » (toute la page visible) puis déplacée / agrandie par transformation :
+    // pincement à deux doigts, molette ou pincement du pavé tactile, glissé pour se déplacer, double clic / double touche,
+    // boutons + / − et clavier (+ − 0, flèches). L'image ne sort jamais de l'écran.
+
+    const toile = zoom.querySelector('.mag-toile');
+    const pct = zoom.querySelector('.mag-zpct');
+    const aide = zoom.querySelector('.mag-zaide');
+
+    const Z = { img: null, bw: 0, bh: 0, W: 0, H: 0, s: 1, x: 0, y: 0, max: 4, pts: new Map(), geste: null, dernierTap: null, minuteurAide: 0 };
+
+    function zBorner(){
+      const sw = Z.bw * Z.s, sh = Z.bh * Z.s;
+      Z.x = sw <= Z.W ? (Z.W - sw) / 2 : Math.min(0, Math.max(Z.W - sw, Z.x));
+      Z.y = sh <= Z.H ? (Z.H - sh) / 2 : Math.min(0, Math.max(Z.H - sh, Z.y));
+    }
+
+    function zAppliquer(){
+      if(!Z.img) return;
+      zBorner();
+      Z.img.style.transform = 'translate(' + Z.x.toFixed(2) + 'px,' + Z.y.toFixed(2) + 'px) scale(' + Z.s.toFixed(4) + ')';
+      pct.textContent = Math.round(Z.s * 100) + ' %';
+      toile.classList.toggle('zoome', Z.s > 1.02);
+    }
+
+    // Taille ajustée : la page entière dans l'écran, avec une petite marge ; le zoom maximal laisse lire le plus petit texte
+    // (jusqu'à 1,5 fois la taille réelle de l'image, 8 fois l'ajustement au plus).
+    function zMesurer(retour){
+      if(!Z.img || !Z.img.naturalWidth) return;
+      const ancienBw = Z.bw;
+      Z.W = zoom.clientWidth;
+      Z.H = zoom.clientHeight;
+      const margeH = Z.W < 600 ? 8 : 40, margeV = Z.W < 600 ? 64 : 76;
+      const r = Z.img.naturalWidth / Z.img.naturalHeight;
+      let bw = Z.W - margeH * 2, bh = bw / r;
+      if(bh > Z.H - margeV * 2){ bh = Z.H - margeV * 2; bw = bh * r; }
+      Z.bw = Math.max(40, bw); Z.bh = Math.max(40, bh);
+      Z.img.style.width = Z.bw + 'px';
+      Z.img.style.height = Z.bh + 'px';
+      Z.max = Math.max(3, Math.min(8, Z.img.naturalWidth * 1.5 / Z.bw));
+      if(retour || !ancienBw) Z.s = 1; else Z.s = Math.min(Z.max, Math.max(1, Z.s));
+      zAppliquer();
+    }
+
+    // Zoome en gardant fixe le point (cx, cy) de l'écran.
+    function zVers(s2, cx, cy, avecAnim){
+      s2 = Math.min(Z.max, Math.max(1, s2));
+      const k = s2 / Z.s;
+      Z.x = cx - (cx - Z.x) * k;
+      Z.y = cy - (cy - Z.y) * k;
+      Z.s = s2;
+      if(avecAnim){ toile.classList.add('anim'); clearTimeout(Z.fin); Z.fin = setTimeout(() => toile.classList.remove('anim'), 320); }
+      zAppliquer();
+    }
+
+    const zCentre = () => ({ x: Z.W / 2, y: Z.H / 2 });
+
+    function zBasculer(cx, cy){
+      // Double clic ou double touche : de l'ajustement à 2,6 fois sur le point visé, et retour.
+      if(Z.s > 1.05) zVers(1, cx, cy, true); else zVers(Math.min(Z.max, 2.6), cx, cy, true);
+    }
+
+    function zPoint(ev){
+      const r = toile.getBoundingClientRect();
+      return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+    }
+
+    toile.addEventListener('pointerdown', (ev) => {
+      if(ev.pointerType === 'mouse' && ev.button !== 0) return;
+      toile.setPointerCapture(ev.pointerId);
+      Z.pts.set(ev.pointerId, { ...zPoint(ev), x0: ev.clientX, y0: ev.clientY, t0: Date.now(), bouge: false });
+      toile.classList.remove('anim');
+      toile.classList.add('saisi');
+      if(Z.pts.size === 2){
+        const [a, b] = Array.from(Z.pts.values());
+        Z.geste = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, s: Z.s };
+      }
+    });
+
+    toile.addEventListener('pointermove', (ev) => {
+      const p = Z.pts.get(ev.pointerId);
+      if(!p) return;
+      const n = zPoint(ev);
+      if(Math.hypot(ev.clientX - p.x0, ev.clientY - p.y0) > 6) p.bouge = true;
+
+      if(Z.pts.size === 1){
+        Z.x += n.x - p.x; Z.y += n.y - p.y;
+        p.x = n.x; p.y = n.y;
+        zAppliquer();
+        return;
+      }
+
+      // Deux doigts : le zoom suit l'écartement, le centre entraîne l'image.
+      const ancienne = Array.from(Z.pts.values());
+      const cx0 = (ancienne[0].x + ancienne[1].x) / 2, cy0 = (ancienne[0].y + ancienne[1].y) / 2;
+      p.x = n.x; p.y = n.y;
+      const [a, b] = Array.from(Z.pts.values());
+      const cx = (a.x + b.x) / 2, cy = (a.y + b.y) / 2;
+      const d = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      Z.x += cx - cx0; Z.y += cy - cy0;
+      if(Z.geste) zVers(Z.geste.s * d / Z.geste.d, cx, cy, false); else zAppliquer();
+    });
+
+    function zRelacher(ev){
+
+      const p = Z.pts.get(ev.pointerId);
+      if(!p) return;
+
+      Z.pts.delete(ev.pointerId);
+      Z.geste = null;
+      if(!Z.pts.size) toile.classList.remove('saisi');
+
+      // Un doigt qui reste après un pincement reprend la main sans saut.
+      Z.pts.forEach(q => { q.x0 = 1e9; q.bouge = true; });
+
+      if(ev.type !== 'pointerup' || p.bouge || Date.now() - p.t0 > 350) return;
+
+      // Un simple contact : double touche = bascule ; un seul, hors de la page et sans zoom, referme.
+      const m = Date.now(), n = zPoint(ev);
+      if(Z.dernierTap && m - Z.dernierTap.t < 320 && Math.hypot(n.x - Z.dernierTap.x, n.y - Z.dernierTap.y) < 40){
+        Z.dernierTap = null;
+        zBasculer(n.x, n.y);
+        return;
+      }
+      Z.dernierTap = { t: m, x: n.x, y: n.y };
+
+      const dansPage = Z.img && n.x >= Z.x && n.x <= Z.x + Z.bw * Z.s && n.y >= Z.y && n.y <= Z.y + Z.bh * Z.s;
+      if(!dansPage && Z.s <= 1.02){
+        const ref = Z.dernierTap;
+        setTimeout(() => { if(Z.dernierTap === ref && zoom.classList.contains('ouvert')) desagrandir(); }, 330);
+      }
+    }
+
+    toile.addEventListener('pointerup', zRelacher);
+    toile.addEventListener('pointercancel', zRelacher);
+
+    toile.addEventListener('dblclick', (ev) => { ev.preventDefault(); });
+
+    // Molette : un cran grossit de 12 % ; le pincement du pavé tactile (Ctrl + molette) est plus fin.
+    toile.addEventListener('wheel', (ev) => {
+      ev.preventDefault();
+      const n = zPoint(ev);
+      const delta = ev.deltaMode === 1 ? ev.deltaY * 16 : ev.deltaY;
+      zVers(Z.s * Math.exp(-delta * (ev.ctrlKey ? 0.012 : 0.0016)), n.x, n.y, false);
+    }, { passive: false });
+
+    function zPas(sens){
+      const c = zCentre();
+      zVers(Z.s * (sens > 0 ? 1.4 : 1 / 1.4), c.x, c.y, true);
+    }
+
+    function zReset(){
+      const c = zCentre();
+      zVers(1, c.x, c.y, true);
+    }
+
+    function zTouche(ev){
+      if(ev.key === '+' || ev.key === '=' ){ ev.preventDefault(); zPas(1); return true; }
+      if(ev.key === '-' || ev.key === '_'){ ev.preventDefault(); zPas(-1); return true; }
+      if(ev.key === '0'){ ev.preventDefault(); zReset(); return true; }
+      const pas = 70;
+      if(ev.key === 'ArrowLeft'){ ev.preventDefault(); Z.x += pas; zAppliquer(); return true; }
+      if(ev.key === 'ArrowRight'){ ev.preventDefault(); Z.x -= pas; zAppliquer(); return true; }
+      if(ev.key === 'ArrowUp'){ ev.preventDefault(); Z.y += pas; zAppliquer(); return true; }
+      if(ev.key === 'ArrowDown'){ ev.preventDefault(); Z.y -= pas; zAppliquer(); return true; }
+      return false;
+    }
 
     function agrandir(idx){
 
       if(idx == null) return;
 
       const img = document.createElement('img');
-      img.src = pages[idx];
       img.alt = 'Page ' + (idx + 1) + ' agrandie';
-      img.addEventListener('dblclick', desagrandir);
+      img.draggable = false;
+      img.decoding = 'async';
 
-      zoom.querySelectorAll('img').forEach(i => i.remove());
-      zoom.appendChild(img);
+      toile.querySelectorAll('img').forEach(i => i.remove());
+      toile.appendChild(img);
+
+      Z.img = img; Z.s = 1; Z.x = 0; Z.y = 0; Z.bw = 0; Z.pts.clear(); Z.geste = null; Z.dernierTap = null;
+      toile.classList.remove('zoome', 'saisi', 'anim');
+
       zoom.classList.add('ouvert');
-      zoom.scrollTop = 0;
-      zoom.scrollLeft = 0;
+
+      const pret = () => { if(Z.img === img) zMesurer(true); };
+      img.addEventListener('load', pret, { once: true });
+      img.src = pages[idx];
+      if(img.complete && img.naturalWidth) pret();
+
+      aide.textContent = window.matchMedia('(pointer: coarse)').matches ? 'Pince, glisse ou touche deux fois' : 'Molette ou double clic pour zoomer, glisse pour te déplacer';
+      aide.classList.remove('part');
+      clearTimeout(Z.minuteurAide);
+      Z.minuteurAide = setTimeout(() => aide.classList.add('part'), 2800);
+
       zoom.querySelector('[data-a="dezoomer"]').focus();
     }
 
     function desagrandir(){
 
       zoom.classList.remove('ouvert');
-      zoom.querySelectorAll('img').forEach(i => i.remove());
+      toile.querySelectorAll('img').forEach(i => i.remove());
+      Z.img = null; Z.pts.clear(); Z.geste = null;
+      clearTimeout(Z.minuteurAide);
 
       const b = racine.querySelector('[data-a="suiv"]:not([disabled])') || racine.querySelector('[data-a="fermer"]');
       if(b) b.focus();
@@ -641,7 +859,13 @@
       }
 
       if(zoom.classList.contains('ouvert')){
-        if(ev.key === 'Tab') ev.preventDefault();
+        if(zTouche(ev)) return;
+        if(ev.key === 'Tab'){
+          const bs = Array.from(zoom.querySelectorAll('button'));
+          const i = bs.indexOf(document.activeElement);
+          ev.preventDefault();
+          bs[(i + (ev.shiftKey ? -1 : 1) + bs.length) % bs.length].focus();
+        }
         return;
       }
 
@@ -678,12 +902,15 @@
           }
         }
         dessiner();
+        if(zoom.classList.contains('ouvert')) zMesurer(false);
       }, 120);
     }
 
     // ----- Branchements -----
 
     racine.addEventListener('click', (ev) => {
+
+      if(ev.target.closest('a.mag-artiste')){ fermer(); return; }
 
       const b = ev.target.closest('[data-a]');
 
@@ -693,13 +920,13 @@
         else if(a === 'prec') tourner(-1);
         else if(a === 'suiv') tourner(1);
         else if(a === 'dezoomer') desagrandir();
+        else if(a === 'zplus') zPas(1);
+        else if(a === 'zmoins') zPas(-1);
+        else if(a === 'zreset') zReset();
         return;
       }
 
-      if(zoom.classList.contains('ouvert')){
-        if(ev.target === zoom) desagrandir();
-        return;
-      }
+      if(zoom.classList.contains('ouvert')) return;
 
       const p = ev.target.closest('.mag-demi');
 
@@ -819,8 +1046,9 @@
   // Envoi des images (espace équipe)
   // ---------------------------------------------------------------------
 
-  // Réduit l'image à 1600 px de large au plus et la réécrit en WEBP (ou JPEG si le navigateur ne sait pas) à 82 % : la page
-  // charge vite, et les métadonnées (position GPS comprise) disparaissent à la réécriture.
+  // Réduit l'image à 2800 px de large au plus et la réécrit en WEBP (ou JPEG si le navigateur ne sait pas) à 93 % : les petits
+  // textes restent lisibles au zoom. Si le fichier dépasse 7,5 Mo (limite du bucket : 8 Mo), la qualité baisse par paliers.
+  // Les métadonnées (position GPS comprise) disparaissent à la réécriture.
   async function compresser(fichier){
 
     await Fichiers.typeReel(fichier);
@@ -853,12 +1081,16 @@
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
 
-    let blob = await new Promise(ok => canvas.toBlob(ok, 'image/webp', 0.82));
     let ext = 'webp';
+    let blob = await new Promise(ok => canvas.toBlob(ok, 'image/webp', QUALITE));
 
     if(!blob || blob.type !== 'image/webp'){
-      blob = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', 0.82));
       ext = 'jpg';
+      blob = await new Promise(ok => canvas.toBlob(ok, 'image/jpeg', QUALITE));
+    }
+
+    for(let q = QUALITE - 0.06; blob && blob.size > POIDS_MAX && q > 0.5; q -= 0.06){
+      blob = await new Promise(ok => canvas.toBlob(ok, ext === 'webp' ? 'image/webp' : 'image/jpeg', q));
     }
 
     if(!blob) throw new Error('« ' + fichier.name + ' » n\'a pas pu être préparée.');
@@ -959,6 +1191,22 @@
       </article>`;
   }
 
+  function lieHtml(){
+    return edition && edition.handle
+      ? '<span>Lié à la page de <b>@' + esc(edition.handle) + '</b></span><button type="button" data-act="delier">Délier</button>'
+      : '';
+  }
+
+  function suggestionsArtistes(texte){
+    const nu = (t) => typeof texteNu === 'function' ? texteNu(String(t || '')) : String(t || '').toLowerCase();
+    const q = nu(texte.trim());
+    if(!q || typeof artistsByHandle === 'undefined') return [];
+    return Object.values(artistsByHandle || {})
+      .filter(p => { const n = nu(p.display_name || p.instagram_handle); return n.startsWith(q) || n.split(/\s+/).some(w => w.startsWith(q)); })
+      .sort((a, b) => String(a.display_name || a.instagram_handle).localeCompare(String(b.display_name || b.instagram_handle), 'fr'))
+      .slice(0, 6);
+  }
+
   function formulaireHtml(){
 
     const e = edition;
@@ -972,8 +1220,11 @@
             <input type="text" data-f="titre" maxlength="120" value="${attr(e.titre)}" placeholder="Ex. : Interview de …"></label>
           <label class="mag-champ large"><span>Sous-titre / accroche <i>(facultatif)</i></span>
             <input type="text" data-f="soustitre" maxlength="200" value="${attr(e.soustitre)}"></label>
-          <label class="mag-champ"><span>Artiste interviewé</span>
-            <input type="text" data-f="artiste" maxlength="120" value="${attr(e.artiste)}"></label>
+          <div class="mag-champ mag-artiste-champ"><span>Artiste interviewé <i>(tape pour le lier à un artiste du site)</i></span>
+            <input type="text" data-f="artiste" maxlength="120" autocomplete="off" value="${attr(e.artiste)}">
+            <div class="mag-sugg" data-r="sugg" hidden></div>
+            <div class="mag-lie" data-r="lie"${e.handle ? '' : ' hidden'}>${lieHtml()}</div>
+          </div>
           <label class="mag-champ"><span>Date de publication</span>
             <input type="date" data-f="date" value="${attr(e.date)}"></label>
           <label class="mag-champ"><span>Couleur de la tranche</span>
@@ -1039,12 +1290,12 @@
   }
 
   function vierge(){
-    return { id: null, titre: '', soustitre: '', artiste: '', date: '', couleur: COULEUR_DEFAUT, publie: false, couverture: null, pages: [] };
+    return { id: null, titre: '', soustitre: '', artiste: '', handle: '', artisteLie: '', date: '', couleur: COULEUR_DEFAUT, publie: false, couverture: null, pages: [] };
   }
 
   function depuisMagazine(m){
     return {
-      id: m.id, titre: m.title || '', soustitre: m.subtitle || '', artiste: m.artist_name || '',
+      id: m.id, titre: m.title || '', soustitre: m.subtitle || '', artiste: m.artist_name || '', handle: m.artist_handle || '', artisteLie: (m.artist_name || '').trim(),
       date: m.release_date ? String(m.release_date).slice(0, 10) : '', couleur: couleurSure(m.spine_color), publie: !!m.is_published,
       couverture: { url: m.cover_url, apercu: m.cover_url },
       pages: (m.page_urls || []).map(u => ({ url: u, apercu: u }))
@@ -1062,6 +1313,7 @@
     edition.titre = v('titre');
     edition.soustitre = v('soustitre');
     edition.artiste = v('artiste');
+    if(edition.handle && edition.artiste.trim() !== edition.artisteLie) edition.handle = '';
     edition.date = v('date');
     edition.couleur = v('couleur') || COULEUR_DEFAUT;
     edition.publie = !!(f.querySelector('[data-f="publie"]') || {}).checked;
@@ -1161,6 +1413,7 @@
         title: e.titre.trim(),
         subtitle: e.soustitre.trim() || null,
         artist_name: e.artiste.trim() || null,
+        artist_handle: e.handle || null,
         release_date: e.date || null,
         spine_color: couleurSure(e.couleur),
         is_published: !!e.publie,
@@ -1281,6 +1534,28 @@
       }
 
       // Dans le formulaire.
+      if(act === 'delier'){
+        edition.handle = '';
+        const l = zoneAdmin.querySelector('[data-r="lie"]');
+        if(l){ l.hidden = true; l.innerHTML = ''; }
+        return;
+      }
+
+      if(act === 'choisir-artiste'){
+        const p = typeof artistsByHandle !== 'undefined' && artistsByHandle ? artistsByHandle[k] : null;
+        if(!p) return;
+        edition.handle = p.instagram_handle;
+        edition.artiste = p.display_name || p.instagram_handle;
+        edition.artisteLie = edition.artiste.trim();
+        const c = zoneAdmin.querySelector('[data-f="artiste"]');
+        if(c) c.value = edition.artiste;
+        const sg = zoneAdmin.querySelector('[data-r="sugg"]');
+        if(sg){ sg.hidden = true; sg.innerHTML = ''; }
+        const l = zoneAdmin.querySelector('[data-r="lie"]');
+        if(l){ l.innerHTML = lieHtml(); l.hidden = false; }
+        return;
+      }
+
       if(act === 'choisir-couv'){
         zoneAdmin.querySelector('[data-r="fichier-couv"]').click();
         return;
@@ -1339,6 +1614,21 @@
 
       const depot = ev.target.closest('[data-r="depot"]');
       if(depot) zone.querySelector('[data-r="fichier-pages"]').click();
+    });
+
+    zone.addEventListener('input', (ev) => {
+      const c = ev.target.closest('[data-f="artiste"]');
+      if(!c || !edition) return;
+      const sg = zone.querySelector('[data-r="sugg"]');
+      if(!sg) return;
+      if(edition.handle && c.value.trim() !== edition.artisteLie){
+        edition.handle = '';
+        const l = zone.querySelector('[data-r="lie"]');
+        if(l){ l.hidden = true; l.innerHTML = ''; }
+      }
+      const liste = suggestionsArtistes(c.value);
+      sg.innerHTML = liste.map(p => '<button type="button" data-act="choisir-artiste" data-k="' + attr(p.instagram_handle) + '">' + esc(p.display_name || p.instagram_handle) + '<small>@' + esc(p.instagram_handle) + '</small></button>').join('');
+      sg.hidden = !liste.length;
     });
 
     zone.addEventListener('keydown', (ev) => {
