@@ -46,6 +46,20 @@
       scroll-snap-type:x proximity; -webkit-overflow-scrolling:touch; scrollbar-width:none; perspective:1600px;
     }
     .mag-etagere::-webkit-scrollbar{display:none;}
+    .mag-etagere.saisie{cursor:grabbing; scroll-snap-type:none; scroll-behavior:auto;}
+    .mag-etagere.saisie .mag-livre{pointer-events:none;}
+    .mag-rail{position:relative;}
+    .mag-fleche{
+      all:unset; box-sizing:border-box; position:absolute; top:calc(50% - 22px); z-index:3; display:grid; place-items:center; width:46px; height:46px; border-radius:50%; cursor:pointer;
+      background:rgba(10,14,20,.78); -webkit-backdrop-filter:blur(10px); backdrop-filter:blur(10px); border:1px solid rgba(255,255,255,.2); color:#fff;
+      transition:background .2s, transform .2s;
+    }
+    .mag-fleche[hidden]{display:none;}
+    .mag-fleche.g{left:6px;}
+    .mag-fleche.d{right:6px;}
+    .mag-fleche:hover{background:rgba(20,137,222,.55); transform:scale(1.06);}
+    .mag-fleche:focus-visible{outline:2px solid #9bd8ff; outline-offset:2px;}
+    .mag-fleche svg{width:20px; height:20px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round;}
     .mag-item{flex:none; width:var(--mw); display:flex; flex-direction:column; align-items:center; gap:16px; scroll-snap-align:center;}
 
     .mag-livre{
@@ -331,6 +345,7 @@
   }
 
   let liste = [];
+  let nettoyerRangee = null;
 
   async function afficher(zone){
 
@@ -358,8 +373,12 @@
 
     zone.innerHTML = `
       <div class="contenu-entete"><span class="eyebrow mono">Interviews</span></div>
-      <div class="mag-etagere" role="list" aria-label="Interviews de La Wave">
-        ${publiees.map(livreHtml).join('')}
+      <div class="mag-rail">
+        <div class="mag-etagere" role="list" aria-label="Interviews de La Wave">
+          ${publiees.map(livreHtml).join('')}
+        </div>
+        <button type="button" class="mag-fleche g" aria-label="Magazines précédents" hidden>${ICONES.gauche}</button>
+        <button type="button" class="mag-fleche d" aria-label="Magazines suivants" hidden>${ICONES.droite}</button>
       </div>
       <div class="hairline" style="margin-top:6px;"></div>`;
 
@@ -380,7 +399,64 @@
       etagere.addEventListener(nom, () => etagere.querySelectorAll('.mag-livre.touche').forEach(b => b.classList.remove('touche')));
     });
 
+    // Parcourir la rangée : flèches (affichées seulement quand il reste des magazines hors écran), glisser à la souris,
+    // doigt et clavier (Tab puis Entrée) fonctionnent déjà d'eux-mêmes.
+    const rail = zone.querySelector('.mag-rail');
+    const fG = rail.querySelector('.mag-fleche.g'), fD = rail.querySelector('.mag-fleche.d');
+
+    const majFleches = () => {
+      const max = etagere.scrollWidth - etagere.clientWidth;
+      fG.hidden = max <= 4 || etagere.scrollLeft <= 4;
+      fD.hidden = max <= 4 || etagere.scrollLeft >= max - 4;
+    };
+
+    const defiler = (sens) => etagere.scrollBy({ left: sens * Math.max(200, etagere.clientWidth * 0.8), behavior: mouvementReduit() ? 'auto' : 'smooth' });
+    fG.addEventListener('click', () => defiler(-1));
+    fD.addEventListener('click', () => defiler(1));
+    etagere.addEventListener('scroll', majFleches, { passive: true });
+    window.addEventListener('resize', majFleches);
+    if(nettoyerRangee) nettoyerRangee();
+    if(window.ResizeObserver) new ResizeObserver(majFleches).observe(etagere);
+    etagere.querySelectorAll('img').forEach(i => i.addEventListener('load', majFleches, { once: true }));
+    majFleches();
+
+    // Glisser à la souris : la rangée suit la main ; un glissé n'ouvre pas le magazine sous le curseur.
+    let prise = null;
+
+    etagere.addEventListener('pointerdown', (ev) => {
+      if(ev.pointerType !== 'mouse' || ev.button !== 0) return;
+      prise = { x: ev.clientX, g: etagere.scrollLeft, bouge: false };
+    });
+
+    const surGlisse = (ev) => {
+      if(!prise) return;
+      const dx = ev.clientX - prise.x;
+      if(!prise.bouge && Math.abs(dx) > 6){ prise.bouge = true; etagere.classList.add('saisie'); }
+      if(prise.bouge) etagere.scrollLeft = prise.g - dx;
+    };
+    window.addEventListener('pointermove', surGlisse);
+
+    const lacher = () => {
+      if(!prise) return;
+      const eclate = prise.bouge;
+      prise = null;
+      etagere.classList.remove('saisie');
+      if(eclate){ etagere.dataset.glisse = '1'; setTimeout(() => { delete etagere.dataset.glisse; }, 60); }
+    };
+    window.addEventListener('pointerup', lacher);
+    window.addEventListener('pointercancel', lacher);
+
+    // La rangée est redessinée à chaque passage sur la page : les écouteurs de la précédente sont retirés.
+    nettoyerRangee = () => {
+      ['resize'].forEach(n => window.removeEventListener(n, majFleches));
+      window.removeEventListener('pointermove', surGlisse);
+      window.removeEventListener('pointerup', lacher);
+      window.removeEventListener('pointercancel', lacher);
+    };
+
     etagere.addEventListener('click', (ev) => {
+
+      if(etagere.dataset.glisse){ ev.preventDefault(); ev.stopPropagation(); return; }
 
       const b = ev.target.closest('.mag-livre');
       if(!b) return;
