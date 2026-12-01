@@ -58,7 +58,7 @@
       position:absolute; inset:0; transform-style:preserve-3d; transform:rotateY(-27deg) rotateX(3deg);
       transition:transform .6s cubic-bezier(.2,.8,.2,1);
     }
-    .mag-livre:hover .mag-corps, .mag-livre:focus-visible .mag-corps, .mag-livre.touche .mag-corps{transform:translateY(-14px) rotateY(-10deg) rotateX(2deg);}
+    .mag-livre:hover .mag-corps, .mag-livre:focus-visible .mag-corps, .mag-livre.touche .mag-corps{transform:translateY(-14px) rotateY(0deg) rotateX(0deg);}  /* de face : une couverture penchée est rééchantillonnée par le navigateur et perd en netteté */
 
     .mag-face, .mag-fond, .mag-dos, .mag-bord{position:absolute; backface-visibility:hidden; -webkit-backface-visibility:hidden;}
     .mag-face{
