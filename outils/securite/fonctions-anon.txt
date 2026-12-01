@@ -76,6 +76,8 @@ lancement_page
 langue_pays_francophones
 langue_selon_wikidata
 livraison_accreditation
+magazines_url_ok
+magazines_urls_ok
 mes_sorties_stats
 mes_soumissions
 mesure_enregistrer

@@ -42,6 +42,7 @@ on:
       - mouvement.js
       - globe.js
       - securite.js
+      - magazines.js
       - modeles/**
       - decor/**
       - logos/**
