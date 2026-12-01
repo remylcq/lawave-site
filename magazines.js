@@ -39,8 +39,8 @@
 
     /* ----- La rangée ----- */
     .mag-etagere{
-      --mw:156px; --mh:208px;
-      display:flex; gap:38px; overflow-x:auto; overflow-y:hidden; padding:40px 30px 26px; margin:0 -6px;
+      --mw:250px; --mh:333px;
+      display:flex; gap:52px; overflow-x:auto; overflow-y:hidden; padding:48px 36px 30px; margin:0 -6px;
       scroll-snap-type:x proximity; -webkit-overflow-scrolling:touch; scrollbar-width:none; perspective:1600px;
     }
     .mag-etagere::-webkit-scrollbar{display:none;}
@@ -79,7 +79,7 @@
       background-image:linear-gradient(90deg, rgba(0,0,0,.3), rgba(255,255,255,.12) 40%, rgba(0,0,0,.25));
     }
     .mag-dos span{
-      writing-mode:vertical-rl; transform:rotate(180deg); font:600 10px/1 'Space Grotesk', 'Inter', sans-serif; letter-spacing:.12em;
+      writing-mode:vertical-rl; transform:rotate(180deg); font:600 13px/1 'Space Grotesk', 'Inter', sans-serif; letter-spacing:.12em;
       text-transform:uppercase; color:#fff; text-shadow:0 1px 2px rgba(0,0,0,.5); max-height:88%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis;
     }
     .mag-bord{
@@ -95,11 +95,11 @@
     .mag-livre:hover .mag-ombre, .mag-livre:focus-visible .mag-ombre, .mag-livre.touche .mag-ombre{transform:translateY(8px) scaleX(.88); opacity:.7;}
 
     .mag-legende{display:flex; flex-direction:column; align-items:center; gap:3px; text-align:center; max-width:calc(var(--mw) + 24px);}
-    .mag-legende b{font:600 14px/1.25 'Space Grotesk', 'Inter', sans-serif; color:var(--ink, #fff);}
-    .mag-legende span{font-size:12.5px; color:var(--muted, rgba(255,255,255,.55));}
+    .mag-legende b{font:600 16px/1.25 'Space Grotesk', 'Inter', sans-serif; color:var(--ink, #fff);}
+    .mag-legende span{font-size:13.5px; color:var(--muted, rgba(255,255,255,.55));}
 
     @media (max-width:640px){
-      .mag-etagere{--mw:132px; --mh:176px; gap:30px; padding:34px 20px 22px;}
+      .mag-etagere{--mw:200px; --mh:267px; gap:36px; padding:38px 24px 24px;}
     }
     @media (prefers-reduced-motion: reduce){
       .mag-corps, .mag-reflet, .mag-ombre{transition:none;}
@@ -275,7 +275,7 @@
   function livreHtml(m, i){
 
     const pages = (m.page_urls || []).length;
-    const epaisseur = Math.max(10, Math.min(28, 9 + pages * 0.55));
+    const epaisseur = Math.max(14, Math.min(38, 12 + pages * 0.75));
     const lien = (m.artist_name ? m.artist_name + ' · ' : '') + m.title;
 
     return `
