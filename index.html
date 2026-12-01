@@ -5718,6 +5718,9 @@
         </div>
       </div>
 
+      <!-- Les interviews en magazines (magazines.js) : la zone reste cachée tant qu'aucun magazine n'est publié. -->
+      <div class="mag-section" id="magazinesZone" role="region" aria-label="Interviews" hidden></div>
+
       <div class="scene-colonne" role="region" aria-label="Dernières vidéos">
         <div class="contenu-entete">
           <span class="eyebrow mono">YouTube</span>
@@ -7013,6 +7016,16 @@
 
     <div class="form-msg" id="contentPickMsg"></div>
 
+    <h4 style="margin:40px 0 6px; font-size:15px;">Magazines / Interviews</h4>
+
+    <p class="desc" style="margin-bottom:16px;">
+      Les interviews mises en page en images, lues comme de vrais magazines sur la page « Contenu » : une couverture et des pages
+      dans l'ordre de lecture. Tant qu'un magazine est masqué, il n'apparaît pas sur le site.
+    </p>
+
+    <!-- Rempli par magazines.js (Magazines.admin). -->
+    <div id="magazinesAdmin"></div>
+
   </div>
 
 
@@ -7870,6 +7883,17 @@ async function jetonAntiRobot(){
 
 function chargerSecurite(){
   return chargerModuleSite('securite.js?v=1', 'Securite', 'de la sécurité (securite.js)');
+}
+
+// Les interviews en magazines de la page Contenu et leur gestion dans l'espace équipe (magazines.js, sql/magazines.sql).
+function chargerMagazines(){
+  return chargerModuleSite('magazines.js?v=1', 'Magazines', 'des magazines (magazines.js)');
+}
+
+function renderMagazines(){
+  const zone = document.getElementById('magazinesZone');
+  if(!zone) return;
+  chargerMagazines().then(() => window.Magazines.afficher(zone)).catch(() => { zone.hidden = true; });
 }
 
 // Ce que la personne lit quand une connexion échoue : seuls les refus qui ne sont pas « mauvais mot de passe » se disent.
@@ -9173,7 +9197,7 @@ const BD = {
   // Une vidéo lue sur place se tairait avec la page : sans cela, son
   // iframe, simplement masquée, continuerait de jouer en fond. Le
   // défilement automatique des vidéos s'arrête de même.
-  if(pageId === 'content') renderContentVideos(); else { sceneFermerLecteur(); sceneAutoArreter(); }
+  if(pageId === 'content'){ renderContentVideos(); renderMagazines(); } else { sceneFermerLecteur(); sceneAutoArreter(); }
   // La carte tourne en boucle d'animation : on la coupe dès qu'on
   // quitte la page, sinon elle consomme du processeur en arrière-plan.
   if(pageId === 'carte'){ if(window.CarteSite) window.CarteSite.reprendre(); if(window.IntroGlobe) window.IntroGlobe.lancer(pageAvant); renderCarte(); } else arreterCarte();
@@ -25623,6 +25647,10 @@ function switchAdminTab(nom){
   // ouverture, pas à chaque affichage de l'espace équipe.
   if(nom === 'content'){
     loadContentPicker();
+    chargerMagazines().then(() => window.Magazines.admin(document.getElementById('magazinesAdmin'))).catch(e => {
+      const z = document.getElementById('magazinesAdmin');
+      if(z) z.innerHTML = '<div class="empty-state">' + escapeHtml(e.message) + '</div>';
+    });
   }
 
   if(nom === 'accreditations'){
