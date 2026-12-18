@@ -493,6 +493,9 @@
 
     lecteurOuvert = { fermer: () => {} };
 
+    // Défi du jour « Lire une interview » : la base crédite l'XP (une fois par magazine, sql/xp-lire-interview.sql).
+    try{ if(typeof xpAction === 'function' && typeof currentUser !== 'undefined' && currentUser) xpAction('lecture_magazine', m.id); }catch(e){}
+
     // La couverture donne le format de toutes les pages.
     const couv = await Promise.race([imageCharge(pages[0]), attendre(1800).then(() => null)]);
     const ratio = couv && couv.naturalWidth && couv.naturalHeight ? Math.max(0.45, Math.min(1.3, couv.naturalWidth / couv.naturalHeight)) : 0.75;
