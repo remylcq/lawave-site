@@ -39,6 +39,8 @@ on:
       - partage.php
       - desinscrire.php
       - i18n.js
+      - manager.js
+      - manager/**
       - mouvement.js
       - globe.js
       - securite.js
