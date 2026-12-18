@@ -13175,6 +13175,11 @@ function apresConnexion(user){
 
   if(!user) return;
 
+  // Wave Manager ouvert directement par son adresse (#manager) : goTo a tourné avant que le profil soit relu, la page
+  // attendait donc une connexion. Maintenant que le compte est là, on ouvre le jeu.
+  const pageManager = document.getElementById('page-manager');
+  if(pageManager && pageManager.classList.contains('active')) ouvrirManager();
+
   annoncerVerification().catch(() => { /* la base n'a peut-être pas encore la vérification : rien à dire */ });
 
   if(parcoursARouvrir(user)){
