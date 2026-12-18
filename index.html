@@ -1298,6 +1298,12 @@
   .art-ajout-champs input[type="file"]{max-width:100%; color:var(--ink-soft); font-size:13.5px;}
   .art-ajout-aide{margin:8px 0 0; font-size:12px; color:var(--muted);}
   .art-vide{color:var(--muted); font-size:14px;}
+  /* ---------- WAVE MANAGER (manager.js) : le jeu vit dans un iframe 16/9 ---------- */
+  .manager-zone{ position:relative; width:100%; max-width:1180px; margin:0 auto; aspect-ratio:16 / 9; background:#0b0818; border:1px solid var(--border, #2a2250); border-radius:12px; overflow:hidden; }
+  .manager-cadre{ position:absolute; inset:0; width:100%; height:100%; border:0; display:block; }
+  .manager-message{ max-width:1180px; margin:0 auto 14px; padding:14px 16px; border-radius:10px; background:rgba(255,255,255,.06); }
+  @media (max-width:700px){ .manager-zone{ aspect-ratio:4 / 5; } }
+
   /* ---------- CONFORT : idées, nouveautés, tableau de bord, pied de page (confort.js) ---------- */
   .footer-confort{display:flex; flex-wrap:wrap; align-items:center; gap:6px 18px; margin:10px 0 0; font-size:13px;}
   .footer-confort a{color:var(--muted); text-decoration:none;}
@@ -6193,6 +6199,21 @@
        formulaire : un problème sur le site, ou un artiste qui n'a rien à y
        faire. Les deux arrivent dans le même onglet Support de l'espace
        équipe. -->
+  <!-- ================= WAVE MANAGER (manager.js) : jeu de gestion de label, Unity WebGL ================= -->
+  <section id="page-manager" class="page">
+    <section>
+      <div class="section-head">
+        <div>
+          <h2>Wave Manager</h2>
+          <p class="desc">Fonde ton label, signe des artistes de La Wave et fais-les sortir des disques. Bientôt ouvert à tous.</p>
+        </div>
+        <button type="button" class="btn btn-ghost" onclick="if(window.Manager) window.Manager.pleinEcran()">Plein écran</button>
+      </div>
+      <p id="managerMessage" class="manager-message" hidden></p>
+      <div id="managerZone" class="manager-zone"></div>
+    </section>
+  </section>
+
   <section id="page-bugreport" class="page">
     <section>
       <div class="section-head">
@@ -9006,6 +9027,7 @@ const BD = {
       community: 'Communauté',
       profile: 'Mon profil',
       bugreport: 'Signaler un problème',
+      manager: 'Wave Manager',
       admin: 'Espace équipe',
       mentions: 'Mentions légales',
       confidentialite: 'Politique de confidentialité',
@@ -9211,6 +9233,8 @@ const BD = {
   if(pageId === 'lancement' || pageId === 'visite' || pageId === 'mes-sorties') rendrePageOutils(pageId);
   if(pageId === 'idees' || pageId === 'nouveautes') rendrePageConfort(pageId);
   if(pageId === 'bugreport') preparerSignalement();
+  // Le jeu occupe beaucoup de mémoire : il ne tourne que sur sa page.
+  if(pageId === 'manager') ouvrirManager(); else fermerManager();
   // La salle recouvre l'écran : on la ferme dès qu'on quitte la page
   // Communauté, ou qu'on y revient sur l'onglet Communauté. L'onglet
   // Waveurs, lui, ne l'arrête pas (voir afficherOngletCommunaute).
@@ -21637,6 +21661,21 @@ function exporterMesDonnees(){
 
 function chargerTableauBord(){
   chargerConfort().then(() => window.Confort.tableauBord()).catch(() => {});
+}
+
+// Wave Manager (manager.js) : le jeu de gestion de label, en Unity WebGL (dossier manager/).
+// Déclarations de fonctions : goTo peut les appeler avant la fin du script.
+function ouvrirManager(){
+  chargerModuleSite('manager.js?v=1', 'Manager', 'de Wave Manager (manager.js)')
+    .then(() => window.Manager.ouvrir())
+    .catch(e => {
+      const m = document.getElementById('managerMessage');
+      if(m){ m.textContent = e.message; m.hidden = false; }
+    });
+}
+
+function fermerManager(){
+  if(window.Manager) window.Manager.fermer();
 }
 
 function chargerOutils(){
