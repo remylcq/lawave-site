@@ -1,6 +1,7 @@
 # Wave Manager (Unity WebGL) : politique de sécurité propre au jeu, qui remplace celle du site pour ce dossier.
-# Le jeu a besoin de WebAssembly ('wasm-unsafe-eval'), de scripts décompressés en mémoire (blob:) et ne parle qu'à Supabase (ses fonctions « wm_* »).
+# Le jeu a besoin de WebAssembly ('wasm-unsafe-eval'), de scripts décompressés en mémoire (blob:) et ne parle qu'à Supabase (ses fonctions « wm_* »)
+# et au CDN d'images de Deezer (*.dzcdn.net : les photos des artistes sur les cartes, lecture seule).
 # Ce fichier part avec le dossier manager/ (voir outils/deploiement/preparer.sh).
 <IfModule mod_headers.c>
-  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://bqataeghgjyiqrnnesqq.supabase.co; worker-src 'self' blob:; media-src 'self' data: blob:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'none'"
+  Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self' https://bqataeghgjyiqrnnesqq.supabase.co https://*.dzcdn.net; worker-src 'self' blob:; media-src 'self' data: blob:; object-src 'none'; frame-ancestors 'self'; base-uri 'self'; form-action 'none'"
 </IfModule>

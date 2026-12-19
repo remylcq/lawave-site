@@ -16,5 +16,7 @@ copy E:\Projets\LabelTycoon\Build\WebGL\Build\* manager\Build\
 
 Les personnages du créateur viennent de `outils/personnages/wm/` (voir son `LISEZMOI.md`) ; leur validation côté serveur est dans `sql/wave-manager-perso.sql`.
 
+Les artistes en cartes (boutique de packs, ouverture, collection) sont dans `sql/wave-manager-cartes.sql` : rareté et puissance se calculent d'après les fans Deezer, le paiement et le tirage se font au serveur (`wm_ouvrir_pack`). Le jeu télécharge les photos des artistes sur le CDN de Deezer : c'est pourquoi `manager/.htaccess` autorise `*.dzcdn.net` dans `connect-src` (à ne pas retirer, sinon les cartes n'affichent que l'initiale).
+
 Puis commit + PR : une fusion sur `main` publie `manager/**` par SFTP (workflow « Mise en ligne »).
 Chaque rebuild ajoute une quinzaine de Mo à l'historique git : ne reconstruire que lorsqu'il y a vraiment du nouveau.
