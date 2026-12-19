@@ -39,12 +39,6 @@ if [ -d logos ]; then
   cp -r logos "$dest/logos"
 fi
 
-# Wave Manager : le jeu compilé par Unity (WebGL), s'il a été posé dans manager/ (voir manager/LISEZMOI.md).
-if [ -d manager ]; then
-  cp -r manager "$dest/manager"
-  rm -f "$dest/manager/LISEZMOI.md"
-fi
-
 # Three.js et son chargeur glTF, servis avec le site (voir lib/three/LISEZMOI.md).
 if [ -d lib ]; then
   cp -r lib "$dest/lib"

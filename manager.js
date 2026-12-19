@@ -2,7 +2,7 @@
    La Wave — Wave Manager (jeu de gestion de label, Unity WebGL)
 
    Chargé à la demande par index.html (chargerManager) quand on ouvre #manager.
-   Le jeu vit dans un iframe de même origine (manager/index.html). Cette page lui confie la session du membre
+   Le jeu vit dans un iframe d'un autre site (voir ORIGINE_JEU ci-dessous) ; l'origine est vérifiée dans les deux sens. Cette page lui confie la session du membre
    (jeton Supabase) par postMessage ; le jeu appelle ensuite lui-même les fonctions SQL « wm_* » (sql/wave-manager-socle.sql).
 
    Messages (toujours { wm: true, charge: {...} }) :
@@ -17,7 +17,9 @@ window.Manager = (function(){
 
   'use strict';
 
-  const DOSSIER = 'manager/index.html';
+  // Le jeu est un site à part (dépôt remylcq/wave-manager, GitHub Pages). Changer ORIGINE_JEU quand il aura son sous-domaine.
+  const ORIGINE_JEU = 'https://remylcq.github.io';
+  const DOSSIER = ORIGINE_JEU + '/wave-manager/';
   let cadre = null;
   let ecoute = false;
 
@@ -38,11 +40,11 @@ window.Manager = (function(){
   }
 
   function envoyer(charge){
-    if(cadre && cadre.contentWindow) cadre.contentWindow.postMessage({ wm: true, charge }, window.location.origin);
+    if(cadre && cadre.contentWindow) cadre.contentWindow.postMessage({ wm: true, charge }, ORIGINE_JEU);
   }
 
   async function surMessage(ev){
-    if(!cadre || ev.source !== cadre.contentWindow || ev.origin !== window.location.origin) return;
+    if(!cadre || ev.source !== cadre.contentWindow || ev.origin !== ORIGINE_JEU) return;
     const d = ev.data;
     if(!d || !d.wm || !d.charge) return;
 
