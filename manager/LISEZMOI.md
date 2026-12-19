@@ -20,3 +20,5 @@ La gestion du label (façon Football Manager : recrutement, effectif, contrats, 
 
 Puis commit + PR : une fusion sur `main` publie `manager/**` par SFTP (workflow « Mise en ligne »).
 Chaque rebuild ajoute une quinzaine de Mo à l'historique git : ne reconstruire que lorsqu'il y a vraiment du nouveau.
+
+Le « reste » (`sql/wave-manager-bloc.sql`) : staff (4 postes, bonus contre salaire), enchères entre joueurs (3 artistes libres, remboursement du perdant), boutique de tenues (le créateur n'accepte que gratuit / acheté / déjà porté), messagerie. Côté Unity : `Bloc.cs` (écrans + `VieDuPerso`), animations procédurales dans `Personnage.cs`, décor Poly Haven (CC0) dans `Assets/Decor`.
