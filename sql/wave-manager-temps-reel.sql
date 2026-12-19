@@ -52,14 +52,14 @@ as $$
   select case p_duree when 26 then interval '2 hours' when 52 then interval '6 hours' when 104 then interval '24 hours' else interval '72 hours' end;
 $$;
 
--- Revenu d'un artiste par minute : son salaire demandé × 1,5, selon sa forme, et moins si son moral est bas.
+-- Revenu d'un artiste par minute : son salaire demandé × 3, selon sa forme, et moins si son moral est bas.
 create or replace function public.wm_revenu_min(p_dem numeric, p_forme numeric, p_moral numeric)
 returns numeric
 language sql
 immutable
 set search_path = public
 as $$
-  select p_dem * 1.5 * (0.55 + 0.45 * p_forme / 100.0) * case when p_moral < 40 then 0.85 else 1 end;
+  select p_dem * 3.0 * (0.55 + 0.45 * p_forme / 100.0) * case when p_moral < 40 then 0.85 else 1 end;
 $$;
 
 create or replace function public.wm_projet_def(p_type text)
@@ -245,7 +245,7 @@ begin
     update public.wm_contrats set actif = false, fin_motif = 'terme' where id = v_ct.id;
   end loop;
 
-  v_charges := 100 / 60.0 * v_secs;
+  v_charges := 20 / 60.0 * v_secs;
   v_gains := v_rev_tot + v_ventes - v_sal_tot - v_ent_tot - v_charges;
 
   -- Notoriété : un point toutes les cinq minutes de bénéfice, plus les sorties réussies
@@ -254,7 +254,7 @@ begin
   v_frac := v_frac - v_notor;
 
   update public.wm_labels
-     set argent = argent + round(v_gains), gain_total = gain_total + round(greatest(0, v_gains)),
+     set argent = greatest(0, argent + round(v_gains)), gain_total = gain_total + round(greatest(0, v_gains)),
          maj_le = v_now, notor_frac = v_frac, notoriete = notoriete + v_notor + v_bonus
    where user_id = p_uid
    returning * into v_label;
@@ -312,8 +312,8 @@ begin
   end loop;
   return jsonb_build_object(
     'revenu_s', round(v_rev, 2), 'ventes_s', round(v_ventes, 2), 'salaires_s', round(v_sal, 2),
-    'entrainement_s', round(v_ent, 2), 'charges_s', round(100 / 60.0, 2),
-    'net_s', round(v_rev + v_ventes - v_sal - v_ent - 100 / 60.0, 2),
+    'entrainement_s', round(v_ent, 2), 'charges_s', round(20 / 60.0, 2),
+    'net_s', round(v_rev + v_ventes - v_sal - v_ent - 20 / 60.0, 2),
     'artistes', v_arts, 'projets', v_projs, 'gain_total', v_label.gain_total);
 end $$;
 
@@ -580,7 +580,7 @@ begin
     'style', v_p.style, 'niveau', v_niv, 'fans', v_p.fans,
     'nb_sorties', v_p.nb_sorties, 'sorties_12m', v_p.sorties_12m, 'concerts', v_p.concerts, 'anciennete', v_p.anciennete,
     'valeur', v_p.valeur, 'salaire', v_p.salaire, 'prime', v_p.salaire * 6,
-    'revenu_estime', round(v_p.salaire * 1.5 * 0.86),
+    'revenu_estime', round(v_p.salaire * 3.0 * 0.86),
     'pot', case when v_exact then v_p.potentiel else greatest(1, least(99, v_pot)) end,
     'pot_lo', case when v_exact then v_p.potentiel else greatest(1, v_pot - 6) end,
     'pot_hi', case when v_exact then v_p.potentiel else least(99, v_pot + 6) end,
