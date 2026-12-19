@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.join(HERE, '..', 'mpfb'))
 sys.path.insert(0, HERE)
 
 import numpy as np
+import bmesh
 import bpy
 
 import mh
@@ -36,9 +37,13 @@ SEXE = args[0] if args else 'h'
 assert SEXE in ('h', 'f')
 SORTIE = os.environ.get('SORTIE', os.path.join(HERE, '_sortie'))
 LIMITE = int(os.environ.get('LIMITE', '0'))
-TEX = int(os.environ.get('TEX', '256'))
-TEX_PEAU = int(os.environ.get('TEX_PEAU', '512'))
-TEX_YEUX = int(os.environ.get('TEX_YEUX', '128'))
+TEX = int(os.environ.get('TEX', '1024'))                # tenues
+TEX_PETITES = int(os.environ.get('TEX_PETITES', '512'))  # chaussures, chapeaux
+TEX_NORMALES = int(os.environ.get('TEX_NORMALES', '512'))  # reliefs des tenues (plis, coutures, tissu)
+TEX_CHEVEUX = int(os.environ.get('TEX_CHEVEUX', '1024'))
+TEX_PEAU = int(os.environ.get('TEX_PEAU', '2048'))
+TEX_YEUX = int(os.environ.get('TEX_YEUX', '256'))
+TEX_POILS = int(os.environ.get('TEX_POILS', '256'))      # sourcils, cils
 COUPE = 0.95            # une tenue : au-dessus = « haut », au-dessous = « bas » (deux couleurs au choix)
 TRIS_TENUE = 4200       # triangles visés par tenue
 TRIS_CHEVEUX = 9000      # les cheveux ne sont pas réduits : la décimation troue le cuir chevelu
@@ -255,18 +260,170 @@ def texture_couleur(nom, chemin, taille):
     return ecrire_png(nom, mh.charger_tableau(chemin, taille))
 
 
-def texture_gris(nom, chemin, taille, renfort=1.0):
+def annexe(chemin, suffixe):
+    """Le fichier voisin d'une texture MakeHuman : « x_diffuse.png » -> « x_ao.png » / « x_normal.png » (None s'il n'existe pas)."""
+    if not chemin:
+        return None
+    for cle in ('_diffuse', '_Diffuse'):
+        if cle in chemin:
+            voisin = chemin.replace(cle, '_' + suffixe)
+            return voisin if os.path.exists(voisin) else None
+    return None
+
+
+def flou_boite(x, r):
+    """Flou de boîte (rayon r pixels) d'une image 2D, par sommes cumulées."""
+    k = 2 * r + 1
+    for axe in (0, 1):
+        pad = [(0, 0), (0, 0)]
+        pad[axe] = (r, r)
+        n = x.shape[axe]
+        cs = np.cumsum(np.pad(x, pad, mode='edge'), axis=axe, dtype=np.float64)
+        zero = np.zeros_like(np.take(cs, [0], axis=axe))
+        cs = np.concatenate([zero, cs], axis=axe)
+        x = ((np.take(cs, range(k, n + k), axis=axe) - np.take(cs, range(0, n), axis=axe)) / k).astype(np.float32)
+    return x
+
+
+def accentuer(lum, taille, force):
+    """Masque flou : ajoute du détail fin (la réduction des textures 2048 les rend sinon molles)."""
+    if force <= 0:
+        return lum
+    r = max(1, taille // 256)
+    return np.clip(lum + force * (lum - flou_boite(lum, r)), 0, 1)
+
+
+def texture_gris(nom, chemin, taille, renfort=1.0, ao=False, nettete=0.0, contraste=1.0, pct=95, plancher=0.0):
     """Niveaux de gris normalisés (blanc = la couleur choisie) ; la transparence est conservée,
-    renforcée (alpha x renfort) : à petite taille les mèches deviennent translucides et la tête paraît chauve."""
+    renforcée (alpha x renfort) : à petite taille les mèches deviennent translucides et la tête paraît chauve.
+    ao : multiplie par l'occlusion ambiante de MakeHuman (plis, dessous des manches : l'ombre « peinte » des jeux PS2).
+    nettete : accentue le détail fin ; contraste : > 1 creuse les coutures et les plis ; pct : le niveau qui devient « la couleur choisie »
+    (plus bas = les aplats prennent la couleur pleine malgré l'ombre peinte)."""
     a = mh.charger_tableau(chemin, taille)
     lum = 0.299 * a[..., 0] + 0.587 * a[..., 1] + 0.114 * a[..., 2]
+    fichier_ao = annexe(chemin, 'ao') if ao else None
+    if fichier_ao:
+        occ = mh.charger_tableau(fichier_ao, taille)
+        lum = lum * np.clip(occ[..., 0], 0, 1)
     plein = a[..., 3] > 0.5
-    ref = np.percentile(lum[plein], 95) if plein.any() else 1.0
+    ref = np.percentile(lum[plein], pct) if plein.any() else 1.0
     lum = np.clip(lum / max(ref, 0.05), 0, 1)
+    if contraste != 1.0:
+        lum = np.clip(0.8 + (lum - 0.8) * contraste, 0, 1)
+    if plancher:
+        lum = plancher + (1 - plancher) * lum        # relève le noir : la couleur choisie reste lisible même dans les plis
+    lum = accentuer(lum, taille, nettete)
     a[..., 0] = a[..., 1] = a[..., 2] = lum
     if renfort != 1.0:
         a[..., 3] = np.clip(a[..., 3] * renfort, 0, 1)
     return ecrire_png(nom, a)
+
+
+def texture_normale(nom, chemin, taille):
+    """Le relief (normal map) d'une tenue, réduit ; None si l'asset n'en a pas."""
+    fichier = annexe(chemin, 'normal')
+    if not fichier:
+        return None
+    a = mh.charger_tableau(fichier, taille)
+    a[..., 3] = 1.0
+    return ecrire_png(nom, a)
+
+
+def echantillonner(a, sx, sy):
+    """Lecture bilinéaire d'une image (h, w, c) aux coordonnées flottantes (sx, sy)."""
+    h, w = a.shape[:2]
+    sx = np.clip(sx, 0, w - 1.001)
+    sy = np.clip(sy, 0, h - 1.001)
+    x0 = sx.astype(np.int32)
+    y0 = sy.astype(np.int32)
+    fx = (sx - x0)[..., None]
+    fy = (sy - y0)[..., None]
+    return (a[y0, x0] * (1 - fx) * (1 - fy) + a[y0, x0 + 1] * fx * (1 - fy)
+            + a[y0 + 1, x0] * (1 - fx) * fy + a[y0 + 1, x0 + 1] * fx * fy)
+
+
+def retoucher_yeux(a, iris=1.3):
+    """La texture des yeux a deux yeux dans une image. L'iris est agrandi (les yeux paraissaient écarquillés : tout blanc) et le blanc
+    est assombri vers les bords : une ombre de paupières peinte, puisque le maillage n'en a pas."""
+    h, w = a.shape[:2]
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    sortie = a.copy()
+    for cx_n, cy_n in ((0.703, 0.293), (0.293, 0.703)):       # centres, en fractions de l'image (y mesuré depuis le haut)
+        cx, cy = cx_n * w, (1 - cy_n) * h                      # les lignes d'un tableau Blender partent du bas
+        dx, dy = xx - cx, yy - cy
+        r = np.sqrt(dx * dx + dy * dy) + 1e-6
+        R, r1 = 0.27 * w, 0.19 * w
+        r_in = np.where(r <= r1, r / iris, r1 / iris + (r - r1) / (R - r1) * (R - r1 / iris))
+        dans = r < R
+        k = np.where(dans, r_in / r, 1.0)
+        v = echantillonner(a, cx + dx * k, cy + dy * k)
+        t = np.clip((r - 0.19 * w) / (0.08 * w), 0, 1)
+        ombre = 1 - 0.32 * t * t * (3 - 2 * t)                 # le blanc s'assombrit en s'éloignant de l'iris
+        v[..., :3] *= np.where(r > r1 * 0.9, ombre, 1.0)[..., None]
+        sortie = np.where(dans[..., None], v, sortie)
+    return sortie
+
+
+def ao_peau(corps, occulteurs, taille, echantillons=32):
+    """Cuit l'occlusion ambiante de la peau (orbites, dessous du nez et du menton, cou, aisselles) avec Cycles :
+    une ombre « peinte » dans la texture, ce qui donne du volume au visage sans lumière dynamique. Renvoie (h, w) dans [0, 1].
+    Seuls le corps et les yeux comptent comme obstacles (ni vêtements ni cheveux : ils changent au gré du joueur)."""
+    sc = bpy.context.scene
+    ancien = {o.name: o.hide_render for o in bpy.data.objects}
+    for o in bpy.data.objects:
+        o.hide_render = o not in occulteurs
+    if sc.world is None:
+        sc.world = bpy.data.worlds.new('ao')
+    sc.world.light_settings.distance = 0.2
+    sc.render.engine = 'CYCLES'
+    sc.cycles.device = 'CPU'
+    sc.cycles.samples = echantillons
+    sc.cycles.use_denoising = False
+    sc.render.bake.margin = 6
+    img = bpy.data.images.new('ao_peau', taille, taille, alpha=False)
+    mat = bpy.data.materials.new('ao_peau_mat')
+    mat.use_nodes = True
+    noeud = mat.node_tree.nodes.new('ShaderNodeTexImage')
+    noeud.image = img
+    mat.node_tree.nodes.active = noeud
+    # on cuit sur une copie dont les normales sont recalculées vers l'extérieur : celles du maillage MPFB ne le sont pas partout
+    # (le torse et les membres sortaient noirs, rayons lancés vers l'intérieur du corps)
+    copie = bpy.data.objects.new('corps_ao', corps.data.copy())
+    copie.matrix_world = corps.matrix_world.copy()
+    bpy.context.scene.collection.objects.link(copie)
+    copie.data.shape_keys and copie.shape_key_clear()
+    bm = bmesh.new()
+    bm.from_mesh(copie.data)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(copie.data)
+    bm.free()
+    corps.hide_render = True
+    copie.hide_render = False
+    copie.data.materials.clear()
+    copie.data.materials.append(mat)
+    for o in bpy.data.objects:
+        o.select_set(False)
+    copie.select_set(True)
+    bpy.context.view_layer.objects.active = copie
+    print('   AO : %d faces, UV %s, faces masquées %d, obstacles %s' % (
+        len(corps.data.polygons), [u.name for u in corps.data.uv_layers], sum(1 for q in corps.data.polygons if q.hide),
+        [o.name for o in bpy.data.objects if o.type == 'MESH' and not o.hide_render]))
+    bpy.ops.object.bake(type='AO')
+    if os.environ.get('DEBUG_AO'):
+        img.filepath_raw = os.path.join(SORTIE, 'debug_ao.png')
+        img.file_format = 'PNG'
+        img.save()
+    pix = np.empty(taille * taille * 4, np.float32)
+    img.pixels.foreach_get(pix)
+    ao = pix.reshape(taille, taille, 4)[..., 0].copy()
+    donnees = copie.data
+    bpy.data.objects.remove(copie)
+    bpy.data.meshes.remove(donnees)
+    bpy.data.images.remove(img)
+    bpy.data.materials.remove(mat)
+    for o in bpy.data.objects:
+        o.hide_render = ancien.get(o.name, o.hide_render)
+    return ao
 
 
 def poser_materiaux(o, nom, fentes):
@@ -436,26 +593,34 @@ def principal():
     for n in limiter(C.CHEVEUX):
         o = piece('hair', n, 'Hair', 'cheveux', TRIS_CHEVEUX)
         if o:
-            tx = texture_gris('cheveux_' + n, texture_de('hair', n), 512, 3.0)
+            # l'afro est fait de boucles très fines : en haute définition et accentuées elles forment un quadrillage de loin
+            afro = n.startswith('afro')
+            tx = texture_gris('cheveux_' + n, texture_de('hair', n), 512 if afro else TEX_CHEVEUX, 3.0, nettete=0.0 if afro else 0.6, contraste=1.0 if afro else 1.25)
             manifeste['pieces'].append(dict(nom=o.name, type='cheveux', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, alpha=True, teinte='cheveux')]))
     for n in limiter(C.TENUES[SEXE]):
         o = piece('clothes', n, 'Clothes', 'tenue', TRIS_TENUE)
         if o:
-            tx = texture_gris('tenue_' + n, texture_de('clothes', n), TEX)
+            src = texture_de('clothes', n)
+            tx = texture_gris('tenue_' + n, src, TEX, ao=True, nettete=0.8, contraste=1.35, pct=55, plancher=0.22)
+            nm = texture_normale('tenue_' + n + '_n', src, TEX_NORMALES)
             m = poser_materiaux(o, o.name, 2)
             partager_en_deux(o)
             manifeste['pieces'].append(dict(nom=o.name, type='tenue', id=n, fentes=[
-                dict(mat=m[0], tex=tx, alpha=False, teinte='haut'), dict(mat=m[1], tex=tx, alpha=False, teinte='bas')]))
+                dict(mat=m[0], tex=tx, norm=nm or '', alpha=False, teinte='haut'), dict(mat=m[1], tex=tx, norm=nm or '', alpha=False, teinte='bas')]))
     for n in limiter(C.CHAUSSURES):
         o = piece('clothes', n, 'Clothes', 'chaussures', TRIS_CHAUSSURES)
         if o:
-            tx = texture_gris('chaussures_' + n, texture_de('clothes', n), TEX)
-            manifeste['pieces'].append(dict(nom=o.name, type='chaussures', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, alpha=False, teinte='chaussures')]))
+            src = texture_de('clothes', n)
+            tx = texture_gris('chaussures_' + n, src, TEX_PETITES, ao=True, nettete=0.8, contraste=1.3, pct=55, plancher=0.22)
+            nm = texture_normale('chaussures_' + n + '_n', src, TEX_PETITES)
+            manifeste['pieces'].append(dict(nom=o.name, type='chaussures', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, norm=nm or '', alpha=False, teinte='chaussures')]))
     for n in limiter(C.CHAPEAUX):
         o = piece('clothes', n, 'Clothes', 'chapeau', TRIS_CHAPEAU)
         if o:
-            tx = texture_gris('chapeau_' + n, texture_de('clothes', n), TEX)
-            manifeste['pieces'].append(dict(nom=o.name, type='chapeau', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, alpha=False, teinte='chapeau')]))
+            src = texture_de('clothes', n)
+            tx = texture_gris('chapeau_' + n, src, TEX_PETITES, ao=True, nettete=0.8, contraste=1.3, pct=55, plancher=0.22)
+            nm = texture_normale('chapeau_' + n + '_n', src, TEX_PETITES)
+            manifeste['pieces'].append(dict(nom=o.name, type='chapeau', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, norm=nm or '', alpha=False, teinte='chapeau')]))
     chrono('pièces ajoutées (%d rigides)' % len(rigides))
 
     # ---- les curseurs
@@ -476,18 +641,23 @@ def principal():
                                           plus=any(e[0] == cid + '_p' for e in etats), moins=any(e[0] == cid + '_m' for e in etats)))
 
     # ---- textures et matériaux du corps, des yeux, des sourcils et des cils
-    peau = texture_couleur('peau_' + SEXE, mh.lire_mhmat(os.path.join(DONNEES, 'skins', C.PEAU[SEXE], C.PEAU[SEXE] + '.mhmat'))['diffuseTexture'], TEX_PEAU)
+    a_peau = mh.charger_tableau(mh.lire_mhmat(os.path.join(DONNEES, 'skins', C.PEAU[SEXE], C.PEAU[SEXE] + '.mhmat'))['diffuseTexture'], TEX_PEAU)
+    occ = ao_peau(corps, [corps, yeux], TEX_PEAU)
+    gain = np.clip(occ / max(float(np.percentile(occ, 90)), 0.05), 0, 1) ** 1.7      # les zones ouvertes gardent leur teinte, les creux s'assombrissent
+    a_peau[..., :3] *= gain[..., None]
+    peau = ecrire_png('peau_' + SEXE, a_peau)
+    chrono('occlusion de la peau cuite')
     manifeste['pieces'].append(dict(nom='corps', type='corps', id='corps', fentes=[dict(mat=poser_materiaux(corps, 'corps', 1)[0], tex=peau, alpha=False, teinte='peau')]))
     for n in C.YEUX:
         mat = os.path.join(DONNEES, 'eyes', 'materials', n + '.mhmat')
         tex = mh.lire_mhmat(mat).get('diffuseTexture')
-        manifeste['yeux'].append(dict(id=n, tex=texture_couleur('yeux_' + n, tex, TEX_YEUX)))
+        manifeste['yeux'].append(dict(id=n, tex=ecrire_png('yeux_' + n, retoucher_yeux(mh.charger_tableau(tex, TEX_YEUX)))))
     manifeste['pieces'].append(dict(nom='yeux', type='yeux', id='yeux', fentes=[dict(mat=poser_materiaux(yeux, 'yeux', 1)[0], tex=manifeste['yeux'][0]['tex'], alpha=False, teinte='yeux')]))
     for n, o in sourcils:
-        tx = texture_gris('sourcils_' + n, texture_de('eyebrows', n), 128, 1.6)
+        tx = texture_gris('sourcils_' + n, texture_de('eyebrows', n), TEX_POILS, 1.6, nettete=0.5)
         manifeste['pieces'].append(dict(nom=o.name, type='sourcils', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, alpha=True, teinte='sourcils')]))
     for n, o in cils:
-        tx = texture_gris('cils_' + n, texture_de('eyelashes', n), 128, 1.6)
+        tx = texture_gris('cils_' + n, texture_de('eyelashes', n), TEX_POILS, 1.6, nettete=0.5)
         manifeste['pieces'].append(dict(nom=o.name, type='cils', id=n, fentes=[dict(mat=poser_materiaux(o, o.name, 1)[0], tex=tx, alpha=True, teinte='cils')]))
     chrono('textures')
 
