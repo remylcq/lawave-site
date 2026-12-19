@@ -14,5 +14,7 @@ unity build E:\Projets\LabelTycoon --target WebGL --execute-method Construire.We
 copy E:\Projets\LabelTycoon\Build\WebGL\Build\* manager\Build\
 ```
 
+Les personnages du créateur viennent de `outils/personnages/wm/` (voir son `LISEZMOI.md`) ; leur validation côté serveur est dans `sql/wave-manager-perso.sql`.
+
 Puis commit + PR : une fusion sur `main` publie `manager/**` par SFTP (workflow « Mise en ligne »).
 Chaque rebuild ajoute une quinzaine de Mo à l'historique git : ne reconstruire que lorsqu'il y a vraiment du nouveau.
