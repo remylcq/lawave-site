@@ -807,7 +807,7 @@ begin
         'niveau', public.wm_niveau_effectif(p.niveau, c.progres), 'pot', p.potentiel, 'fans', p.fans,
         'forme', round(c.forme)::int, 'moral', round(c.moral)::int, 'salaire', c.salaire, 'revenu', c.revenu_derniere,
         'restant_s', greatest(0, round(extract(epoch from (c.fin_le - now())))),
-        'auto', c.auto, 'promo', c.promo_fin is not null and c.promo_fin > now(),
+        'auto', c.auto, 'promo_s', greatest(0, coalesce(round(extract(epoch from (c.promo_fin - now()))), 0)), 'promo_recharge_s', greatest(0, round(extract(epoch from (c.promo_dispo - now())))), 'promo', c.promo_fin is not null and c.promo_fin > now(),
         'entrainement', case when c.entrainement is null then null else public.wm_att_nom(c.entrainement) end,
         'projet', (select pr.titre from public.wm_projets pr where pr.user_id = v_uid and pr.artist_id = c.artist_id and pr.etat = 'production')
       ) order by p.niveau desc, p.nom)
