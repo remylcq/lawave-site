@@ -5,9 +5,10 @@
 --  Classement   wm_classement()                              les labels de tous les joueurs, par notoriété.
 --  Contrats     wm_auto(id, etat)                            renouvellement automatique (activé par défaut) tant que le joueur revient.
 --  Absents      tâche wm-absents (toutes les 30 min)         au-delà de 48 h sans visite, les artistes échus redeviennent libres.
+--  Équilibrage  revenu courant ×2 (au lieu de ×3), un quart hors ligne, staff et studio plus chers.
 --  Notoriété    un point par heure (avant : toutes les 5 min) ; elle vient surtout des sorties, et pèse vraiment sur le recrutement.
 -- RETRAIT : select cron.unschedule('wm-absents') ; remettre wm_regler, wm_taux, wm_etat, wm_encheres (bloc), wm_proposer_contrat,
---           wm_fiche_artiste (revue), wm_effectif (temps-reel), puis supprimer les fonctions ci-dessous et la table wm_objectifs_faits.
+--           wm_fiche_artiste (revue), wm_effectif, wm_projets, wm_ameliorer_studio, wm_revenu_min (temps-reel), wm_staff_prix (bloc), puis supprimer les fonctions ci-dessous et la table wm_objectifs_faits.
 
 -- ---------- 1. Colonnes et table ----------
 alter table public.wm_labels   add column if not exists vu_le timestamptz not null default now();
@@ -53,6 +54,18 @@ as $$
   select case when p_notoriete < public.wm_notoriete_requise(p_niveau) then 1.6
               else 1 + greatest(0, 2 * (p_niveau - 45) + 15 - p_notoriete) * 0.02 end::numeric;
 $$;
+
+-- ---------- 2 bis. Équilibrage ----------
+-- Revenu courant : deux fois le salaire demandé (avant : trois) ; les sorties redeviennent le meilleur moyen de gagner.
+create or replace function public.wm_revenu_min(p_dem numeric, p_forme numeric, p_moral numeric)
+returns numeric language sql immutable set search_path = public
+as $$
+  select p_dem * 2.0 * (0.55 + 0.45 * p_forme / 100.0) * case when p_moral < 40 then 0.85 else 1 end;
+$$;
+
+create or replace function public.wm_staff_prix(p_niveau integer)
+returns integer language sql immutable set search_path = public
+as $$ select (array[3000, 12000, 60000, 300000, 1500000])[p_niveau]; $$;
 
 -- ---------- 3. Objectifs ----------
 create or replace function public.wm_objectifs_def()
@@ -422,7 +435,9 @@ begin
   end loop;
 
   v_charges := (20 + public.wm_staff_cout_min(p_uid)) / 60.0 * v_secs;
-  v_gains := v_rev_tot + v_ventes - v_sal_tot - v_ent_tot - v_charges;
+  v_gains := v_rev_tot - v_sal_tot - v_ent_tot - v_charges;
+  if v_secs > 600 and v_gains > 0 then v_gains := v_gains * 0.25; end if;      -- hors ligne : un quart du bénéfice courant
+  v_gains := v_gains + v_ventes;                                              -- les ventes des sorties sont dues en entier
 
   -- Notoriété : un point par heure de bénéfice ; l'essentiel vient des sorties réussies et des objectifs
   v_frac := v_label.notor_frac + case when v_gains > 0 then v_secs / 3600.0 else 0 end;
@@ -731,7 +746,7 @@ begin
     'style', v_p.style, 'niveau', v_niv, 'fans', v_p.fans,
     'nb_sorties', v_p.nb_sorties, 'sorties_12m', v_p.sorties_12m, 'concerts', v_p.concerts, 'anciennete', v_p.anciennete,
     'valeur', v_p.valeur, 'salaire', v_p.salaire, 'prime', v_p.salaire * 6,
-    'revenu_estime', round(v_p.salaire * 3.0 * 0.86),
+    'revenu_estime', round(v_p.salaire * 2.0 * 0.86),
     'pot', case when v_exact then v_p.potentiel else greatest(1, least(99, v_pot)) end,
     'pot_lo', case when v_exact then v_p.potentiel else greatest(1, v_pot - 6) end,
     'pot_hi', case when v_exact then v_p.potentiel else least(99, v_pot + 6) end,
@@ -804,6 +819,94 @@ begin
   );
 end $$;
 
+create or replace function public.wm_projets()
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_label public.wm_labels%rowtype;
+begin
+  if v_uid is null then raise exception 'Connecte-toi pour voir tes projets.'; end if;
+  if not public.wm_acces() then raise exception 'Wave Manager n''est pas encore ouvert à ton compte.'; end if;
+  perform public.wm_regler(v_uid);
+  select * into v_label from public.wm_labels where user_id = v_uid;
+  if not found then raise exception 'Crée d''abord ton label.'; end if;
+
+  return jsonb_build_object(
+    'argent', v_label.argent, 'studio', v_label.studio,
+    'studio_cout', case v_label.studio when 1 then 6000 when 2 then 40000 when 3 then 250000 end,
+    'types', jsonb_build_array(
+      public.wm_projet_def('single') || '{"type":"single","studio_min":1}'::jsonb,
+      public.wm_projet_def('ep')     || '{"type":"ep","studio_min":1}'::jsonb,
+      public.wm_projet_def('album')  || '{"type":"album","studio_min":2}'::jsonb),
+    'artistes', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', p.artist_id, 'nom', p.nom, 'photo', a.photo_url,
+        'niveau', public.wm_niveau_effectif(p.niveau, c.progres),
+        'restant_s', greatest(0, round(extract(epoch from (c.fin_le - now())))),
+        'forme', round(c.forme)::int,
+        'occupe', exists (select 1 from public.wm_projets pr where pr.user_id = v_uid and pr.artist_id = c.artist_id and pr.etat = 'production'),
+        'salaire', round(p.salaire * (1 + 0.05 * public.wm_progres_total(c.progres))),
+        'qualite', jsonb_build_object(
+          'basique',  round(public.wm_qualite_base(public.wm_attrs_effectifs(p.attrs, c.progres), 'basique',  v_label.studio, round(c.forme)::int)),
+          'standard', round(public.wm_qualite_base(public.wm_attrs_effectifs(p.attrs, c.progres), 'standard', v_label.studio, round(c.forme)::int)),
+          'premium',  round(public.wm_qualite_base(public.wm_attrs_effectifs(p.attrs, c.progres), 'premium',  v_label.studio, round(c.forme)::int)))
+      ) order by p.niveau desc, p.nom)
+      from public.wm_contrats c
+      join public.wm_profils p on p.artist_id = c.artist_id
+      join public.artists a on a.id = c.artist_id
+      where c.user_id = v_uid and c.actif
+    ), '[]'::jsonb),
+    'projets', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', pr.id, 'artiste_id', pr.artist_id, 'nom', p.nom, 'photo', a.photo_url,
+        'type', pr.type, 'titre', pr.titre, 'tier', pr.tier, 'cout', pr.cout,
+        'duree_s', pr.duree_s,
+        'restant_s', greatest(0, round(extract(epoch from (pr.sortie_le - now())))),
+        'etat', pr.etat, 'qualite', pr.qualite,
+        'ventes_total', pr.ventes_total, 'ventes_encaissees', pr.ventes_encaissees
+      ) order by (pr.etat = 'production') desc, pr.sortie_le desc)
+      from (
+        select * from public.wm_projets
+        where user_id = v_uid and etat <> 'annule'
+        order by (etat = 'production') desc, sortie_le desc limit 20
+      ) pr
+      join public.wm_profils p on p.artist_id = pr.artist_id
+      join public.artists a on a.id = pr.artist_id
+    ), '[]'::jsonb)
+  );
+end $$;
+
+create or replace function public.wm_ameliorer_studio()
+returns jsonb
+language plpgsql
+volatile
+security definer
+set search_path = public
+as $$
+declare
+  v_uid uuid := auth.uid();
+  v_label public.wm_labels%rowtype;
+  v_cout integer;
+begin
+  if v_uid is null then raise exception 'Connecte-toi pour améliorer ton studio.'; end if;
+  if not public.wm_acces() then raise exception 'Wave Manager n''est pas encore ouvert à ton compte.'; end if;
+  perform public.wm_regler(v_uid);
+  select * into v_label from public.wm_labels where user_id = v_uid for update;
+  if not found then raise exception 'Crée d''abord ton label.'; end if;
+  if v_label.studio >= 4 then raise exception 'Ton studio est déjà au niveau maximum.'; end if;
+  v_cout := case v_label.studio when 1 then 6000 when 2 then 40000 else 250000 end;
+  if v_label.argent < v_cout then raise exception 'Pas assez d''argent : l''amélioration coûte % $.', v_cout; end if;
+  update public.wm_labels set argent = argent - v_cout, studio = studio + 1 where user_id = v_uid;
+  insert into public.wm_finances (user_id, categorie, libelle, montant)
+  values (v_uid, 'studio', 'Studio niveau ' || (v_label.studio + 1), -v_cout);
+  return public.wm_projets();
+end $$;
+
 -- ---------- 7. Droits et tâche ----------
 revoke all on function public.wm_contrat_duree() from public, anon, authenticated;
 revoke all on function public.wm_notoriete_requise(integer) from public, anon, authenticated;
@@ -812,6 +915,8 @@ revoke all on function public.wm_objectifs_def() from public, anon, authenticate
 revoke all on function public.wm_mesures(uuid) from public, anon, authenticated;
 revoke all on function public.wm_objectifs_prets(uuid) from public, anon, authenticated;
 revoke all on function public.wm_absents() from public, anon, authenticated;
+revoke all on function public.wm_revenu_min(numeric, numeric, numeric) from public, anon, authenticated;
+revoke all on function public.wm_staff_prix(integer) from public, anon, authenticated;
 revoke all on function public.wm_regler(uuid) from public, anon, authenticated;
 revoke all on function public.wm_taux(uuid) from public, anon, authenticated;
 revoke all on function public.wm_objectifs() from public, anon;
@@ -828,6 +933,10 @@ revoke all on function public.wm_encheres() from public, anon;
 grant execute on function public.wm_encheres() to authenticated;
 revoke all on function public.wm_effectif() from public, anon;
 grant execute on function public.wm_effectif() to authenticated;
+revoke all on function public.wm_projets() from public, anon;
+grant execute on function public.wm_projets() to authenticated;
+revoke all on function public.wm_ameliorer_studio() from public, anon;
+grant execute on function public.wm_ameliorer_studio() to authenticated;
 revoke all on function public.wm_fiche_artiste(uuid) from public, anon;
 grant execute on function public.wm_fiche_artiste(uuid) to authenticated;
 revoke all on function public.wm_proposer_contrat(uuid, integer, integer, integer, boolean) from public, anon;
