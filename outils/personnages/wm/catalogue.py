@@ -85,10 +85,7 @@ PEAU = {'h': 'young_caucasian_male', 'f': 'young_caucasian_female'}
 PROXY = {'h': 'male1591', 'f': 'female1605'}
 
 CHEVEUX = ['short01', 'short02', 'short03', 'short04', 'bob01', 'bob02', 'long01', 'ponytail01', 'braid01', 'afro01']
-TENUES = {
-    'h': ['male_casualsuit01', 'male_casualsuit02', 'male_casualsuit03', 'male_casualsuit04', 'male_casualsuit05',
-          'male_casualsuit06', 'male_elegantsuit01', 'male_worksuit01'],
-    'f': ['female_casualsuit01', 'female_casualsuit02', 'female_elegantsuit01', 'female_sportsuit01'],
-}
-CHAUSSURES = ['shoes01', 'shoes02', 'shoes03', 'shoes04', 'shoes05', 'shoes06']
-CHAPEAUX = ['fedora01', 'fedora_cocked']
+# Les vêtements ne viennent plus d'ici : voir Outils/Tenues dans le projet Unity.
+TENUES = {'h': [], 'f': []}
+CHAUSSURES = []
+CHAPEAUX = []
