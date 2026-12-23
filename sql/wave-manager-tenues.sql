@@ -16,7 +16,7 @@ declare
   c_cils constant text[] := array['eyelashes01', 'eyelashes02', 'eyelashes03', 'eyelashes04'];
   c_yeux constant text[] := array['brown', 'brownlight', 'green', 'bluegreen', 'blue', 'lightblue', 'deepblue', 'grey', 'ice'];
   c_cheveux constant text[] := array['', 'short01', 'short02', 'short03', 'short04', 'bob01', 'bob02', 'long01', 'ponytail01', 'braid01', 'afro01'];
-  c_hauts constant text[] := array['tee_wave_surf'];
+  c_hauts constant text[] := array['tee_wave_surf', 'tee_wave_signature'];
   c_bas constant text[] := array['jean_baggy_brut'];
   c_chaussures constant text[] := array['runner_black'];
 
@@ -109,7 +109,7 @@ as $$
     when 'cheveux' then case p_code
       when '' then 0 when 'short01' then 0 when 'short02' then 0 when 'bob01' then 0 when 'long01' then 0
       when 'short03' then 400 when 'short04' then 400 when 'bob02' then 600 when 'ponytail01' then 800 when 'afro01' then 1000 when 'braid01' then 1200 end
-    when 'haut' then case p_code when 'tee_wave_surf' then 0 end
+    when 'haut' then case p_code when 'tee_wave_surf' then 0 when 'tee_wave_signature' then 0 end
     when 'bas' then case p_code when 'jean_baggy_brut' then 0 end
     when 'chaussures' then case p_code when 'runner_black' then 0 end
   end;
@@ -142,7 +142,7 @@ begin
   foreach v_t in array array['haut', 'bas', 'chaussures', 'cheveux'] loop
     v_liste := case v_t
       when 'cheveux' then array['short01', 'short02', 'short03', 'short04', 'bob01', 'bob02', 'long01', 'ponytail01', 'braid01', 'afro01']
-      when 'haut' then array['tee_wave_surf']
+      when 'haut' then array['tee_wave_surf', 'tee_wave_signature']
       when 'bas' then array['jean_baggy_brut']
       when 'chaussures' then array['runner_black']
     end;
