@@ -312,7 +312,7 @@ begin
   select code into v_theme from public.wm_themes() order by random() limit 1;
   v_titre := public.wm_titre_auto(v_id::text); v_def := public.wm_projet_def(v_type);
   v_q := greatest(12, least(97, 20 + 2.1 * a.niveau / 5.0 + a.force * 0.24 + (random() - 0.5) * 20));
-  v_v := a.salaire * (v_def ->> 'ventes')::numeric * power(v_q / 100.0, 2) * (1 + a.force / 250.0) * (0.8 + random() * 0.6);
+  v_v := a.salaire * (v_def ->> 'ventes')::numeric * power(v_q / 100.0, 2) * (1 + power(a.force / 60.0, 3)) * (0.8 + random() * 0.6);
   insert into public.wm_rivaux_sorties (id, rival_id, artist_id, type, titre, theme, qualite, ventes_total, sortie_le) values (v_id, a.rival_id, a.artist_id, v_type, v_titre, v_theme, round(v_q), round(v_v), p_le);
   if a.niveau >= 62 or random() < 0.15 then
     insert into public.wm_actus (type, texte, rival_id, artist_id, le) values ('sortie', left(a.label || ' sort « ' || v_titre || ' » de ' || a.nom || ' : ' || round(v_q) || '/100.', 220), a.rival_id, a.artist_id, p_le);
@@ -424,7 +424,7 @@ create or replace function public.wm_saison_clore() returns void language plpgsq
 declare m record; g record; x record; v_rec bigint; v_nom text; v_div integer; u record;
 begin
   select * into m from public.wm_monde for update;
-  perform public.wm_ceremonie(m.saison, m.debut_le, m.cloture_le);
+  perform public.wm_ceremonie(m.saison, m.debut_le, m.cloture_le); perform public.wm_collectifs_clore(m.saison, m.debut_le, m.cloture_le);
   for g in select distinct division, groupe from public.wm_ligue where saison = m.saison loop
     for x in select l.*, row_number() over (order by l.points desc, l.total desc, l.id) r from public.wm_ligue l where l.saison = m.saison and l.division = g.division and l.groupe = g.groupe loop
       update public.wm_ligue set rang_final = x.r where id = x.id;
@@ -1103,6 +1103,11 @@ begin
     if v_n >= 2 and exists (select 1 from public.wm_coupe_matchs k where k.saison = m.saison and k.joue_le is null and (k.a_user = v_uid or k.b_user = v_uid) and k.tour = m.journee - 7 + public.wm_coupe_tours(m.saison)) and not exists (select 1 from public.wm_compos where user_id = v_uid and maj_le > now() - interval '20 hours') then
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Match de coupe ce soir', 'd', 'Vérifie ta composition avant 20 h.', 'ecran', 'Compétition/Coupe', 'i', 'coupe')); end if;
     if v_n >= 2 and (select count(*) from public.wm_battles where a_user = v_uid and le >= public.wm_minuit()) < 3 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des battles t''attendent', 'd', 'Défie un label et fais grimper ta cote.', 'ecran', 'Compétition/Battles', 'i', 'battle')); end if;
+    if exists (select 1 from public.wm_collectifs_membres q cross join public.wm_monde w where q.user_id = v_uid and public.wm_collectif_apport(v_uid, greatest(w.debut_le, q.rejoint_le), now()) >= 10
+        and exists (select 1 from generate_series(1, 5) p where public.wm_collectif_total(q.collectif_id) >= public.wm_collectif_but(p) and not exists (select 1 from public.wm_collectifs_paliers z where z.user_id = v_uid and z.saison = w.saison and z.palier = p))) then
+      v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Un palier du collectif à prendre', 'd', 'Vous l''avez atteint ensemble.', 'ecran', 'Collectif', 'i', 'collectif'));
+    elsif not exists (select 1 from public.wm_collectifs_membres where user_id = v_uid) and exists (select 1 from public.wm_collectifs where ouvert) then
+      v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des collectifs recrutent', 'd', 'À plusieurs, chaque palier paie tout le monde.', 'ecran', 'Collectif', 'i', 'collectif')); end if;
     if l.notoriete >= public.wm_notoriete_max(l.division) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Réputation au plafond', 'd', 'En ' || public.wm_division_nom(l.division) || ', elle s''arrête à ' || public.wm_notoriete_max(l.division) || ' : vise la montée.', 'ecran', 'Compétition/Championnat', 'i', 'coupe')); end if;
     if v_n < public.wm_places(l.studio) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', (public.wm_places(l.studio) - v_n) || ' place(s) libre(s)', 'd', 'Agrandis ton effectif.', 'ecran', 'Recrutement', 'i', 'signer')); end if;
   end if;
@@ -1456,6 +1461,188 @@ create or replace function public.wm_profils_potentiel() returns trigger languag
 drop trigger if exists wm_profils_potentiel on public.wm_profils;
 create trigger wm_profils_potentiel before insert or update on public.wm_profils for each row execute function public.wm_profils_potentiel();
 update public.wm_profils set potentiel = potentiel;
+
+-- 16 septies. Les collectifs : des labels de joueurs qui s'allient. Un mur, des coups de main, un objectif par saison ─────
+create table if not exists public.wm_collectifs (
+  id uuid primary key default gen_random_uuid(), nom text not null check (char_length(nom) between 3 and 24), devise text not null default '' check (char_length(devise) <= 80), logo jsonb not null default '{}'::jsonb,
+  ouvert boolean not null default true, fonde_le timestamptz not null default now()
+);
+create unique index if not exists wm_collectifs_nom on public.wm_collectifs (lower(nom));
+create table if not exists public.wm_collectifs_membres (
+  user_id uuid primary key references auth.users(id) on delete cascade, collectif_id uuid not null references public.wm_collectifs(id) on delete cascade,
+  role text not null default 'membre' check (role in ('fondateur', 'membre')), rejoint_le timestamptz not null default now()
+);
+create index if not exists wm_collectifs_membres_idx on public.wm_collectifs_membres(collectif_id);
+create table if not exists public.wm_collectifs_mur (
+  id bigint generated always as identity primary key, collectif_id uuid not null references public.wm_collectifs(id) on delete cascade, user_id uuid references auth.users(id) on delete cascade,
+  genre text not null default 'mot' check (genre in ('mot', 'info')), texte text not null check (char_length(texte) between 1 and 240), le timestamptz not null default now()
+);
+create index if not exists wm_collectifs_mur_idx on public.wm_collectifs_mur(collectif_id, id desc);
+create table if not exists public.wm_collectifs_aides (
+  de uuid not null references auth.users(id) on delete cascade, pour uuid not null references auth.users(id) on delete cascade, jour date not null, collectif_id uuid references public.wm_collectifs(id) on delete set null,
+  le timestamptz not null default now(), primary key (de, pour, jour)
+);
+create table if not exists public.wm_collectifs_paliers (
+  user_id uuid not null references auth.users(id) on delete cascade, saison integer not null, palier smallint not null, le timestamptz not null default now(), primary key (user_id, saison, palier)
+);
+do $$ declare t text; begin
+  foreach t in array array['wm_collectifs', 'wm_collectifs_membres', 'wm_collectifs_mur', 'wm_collectifs_aides', 'wm_collectifs_paliers'] loop
+    execute format('alter table public.%I enable row level security', t); execute format('revoke all on public.%I from anon, authenticated', t);
+  end loop;
+end $$;
+
+create or replace function public.wm_collectif_places() returns integer language sql immutable set search_path to 'public' as $$ select 12 $$;
+create or replace function public.wm_collectif_but(p_palier integer) returns integer language sql immutable set search_path to 'public' as $$ select (array[30, 90, 200, 380, 600])[p_palier] $$;
+-- Ce que chacun apporte : sorties réussies, concerts réussis, battles gagnées, coups de main. Compté depuis son arrivée, plafonné pour que personne ne porte tout le groupe.
+create or replace function public.wm_collectif_apport(p_uid uuid, p_t0 timestamptz, p_t1 timestamptz) returns integer language sql stable security definer set search_path to 'public' as $$
+  select least(150,
+    coalesce((select sum(case when qualite >= 85 then 7 when qualite >= 70 then 4 else 2 end) from public.wm_projets where user_id = p_uid and etat = 'sorti' and qualite >= 50 and sortie_le > p_t0 and sortie_le <= p_t1), 0)
+    + coalesce((select sum(case when note >= 8 then 4 else 2 end) from public.wm_concerts where user_id = p_uid and etat = 'fini' and note >= 6 and fin_le > p_t0 and fin_le <= p_t1), 0)
+    + coalesce((select 2 * count(*) from public.wm_battles where a_user = p_uid and gagne and le > p_t0 and le <= p_t1), 0)
+    + coalesce((select count(*) from public.wm_collectifs_aides where de = p_uid and le > p_t0 and le <= p_t1), 0))::int $$;
+create or replace function public.wm_collectif_total(p_id uuid) returns integer language sql stable security definer set search_path to 'public' as $$
+  select coalesce(sum(public.wm_collectif_apport(m.user_id, greatest(w.debut_le, m.rejoint_le), now())), 0)::int from public.wm_collectifs_membres m cross join public.wm_monde w where m.collectif_id = p_id $$;
+
+create or replace function public.wm_collectifs_vue(p_uid uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare c record; w record; m record; v_tot integer; v_mien integer; v_s integer; v_j date := (now() at time zone 'Europe/Paris')::date; v_liste jsonb; v_aides integer;
+begin
+  select * into w from public.wm_monde;
+  select jsonb_agg(jsonb_build_object('id', x.id, 'nom', x.nom, 'devise', x.devise, 'logo', x.logo, 'ouvert', x.ouvert, 'membres', x.nb, 'places', public.wm_collectif_places(), 'points', x.pts, 'rang', x.rang, 'moi', exists (select 1 from public.wm_collectifs_membres q where q.collectif_id = x.id and q.user_id = p_uid)) order by x.rang) into v_liste
+    from (select y.*, row_number() over (order by y.pts desc, y.fonde_le) rang from (select k.*, (select count(*) from public.wm_collectifs_membres q where q.collectif_id = k.id) nb, public.wm_collectif_total(k.id) pts from public.wm_collectifs k) y) x where x.rang <= 60;
+  select * into m from public.wm_collectifs_membres where user_id = p_uid;
+  if not found then return jsonb_build_object('dedans', false, 'liste', coalesce(v_liste, '[]'::jsonb)); end if;
+  select * into c from public.wm_collectifs where id = m.collectif_id; v_tot := public.wm_collectif_total(c.id); v_mien := public.wm_collectif_apport(p_uid, greatest(w.debut_le, m.rejoint_le), now());
+  select studio into v_s from public.wm_labels where user_id = p_uid; select count(*) into v_aides from public.wm_collectifs_aides where de = p_uid and jour = v_j;
+  return jsonb_build_object('dedans', true, 'id', c.id, 'nom', c.nom, 'devise', c.devise, 'logo', c.logo, 'ouvert', c.ouvert, 'fondateur', m.role = 'fondateur', 'points', v_tot, 'mien', v_mien, 'mini', 10, 'saison', w.saison, 'aides', greatest(0, 3 - v_aides),
+    'fin_s', greatest(0, round(extract(epoch from (w.cloture_le + (7 - w.journee) * interval '1 day' - now())))), 'liste', coalesce(v_liste, '[]'::jsonb),
+    'paliers', (select jsonb_agg(jsonb_build_object('palier', p, 'but', public.wm_collectif_but(p), 'argent', 1500::bigint * v_s * v_s * v_s * (array[2, 4, 8, 14, 24])[p], 'pris', exists (select 1 from public.wm_collectifs_paliers z where z.user_id = p_uid and z.saison = w.saison and z.palier = p)) order by p) from generate_series(1, 5) p),
+    'equipe', (select jsonb_agg(jsonb_build_object('joueur', q.user_id, 'nom', l.nom, 'pseudo', pr.pseudo, 'logo', l.logo, 'division', l.division, 'studio', l.studio, 'fondateur', q.role = 'fondateur', 'moi', q.user_id = p_uid, 'en_ligne', l.vu_le > now() - interval '3 minutes', 'points', public.wm_collectif_apport(q.user_id, greatest(w.debut_le, q.rejoint_le), now()),
+        'aide', exists (select 1 from public.wm_collectifs_aides a where a.de = p_uid and a.pour = q.user_id and a.jour = v_j)) order by public.wm_collectif_apport(q.user_id, greatest(w.debut_le, q.rejoint_le), now()) desc, q.rejoint_le)
+      from public.wm_collectifs_membres q join public.wm_labels l on l.user_id = q.user_id left join public.profiles pr on pr.id = q.user_id where q.collectif_id = c.id),
+    'mur', coalesce((select jsonb_agg(jsonb_build_object('id', x.id, 'genre', x.genre, 'texte', x.texte, 'auteur', coalesce(l.nom, ''), 'moi', coalesce(x.user_id = p_uid, false), 'il_y_a_s', round(extract(epoch from (now() - x.le)))) order by x.id) from (select * from public.wm_collectifs_mur where collectif_id = c.id order by id desc limit 40) x left join public.wm_labels l on l.user_id = x.user_id), '[]'::jsonb));
+end $$;
+create or replace function public.wm_collectifs() returns jsonb language sql stable security definer set search_path to 'public' as $$ select public.wm_collectifs_vue(public.wm_joueur()) $$;
+
+create or replace function public.wm_collectif_creer(p_nom text, p_devise text default '') returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); v_nom text := regexp_replace(trim(coalesce(p_nom, '')), '\s+', ' ', 'g'); v_dev text := left(regexp_replace(trim(coalesce(p_devise, '')), '\s+', ' ', 'g'), 80); v_id uuid; l record;
+begin
+  if char_length(v_nom) < 3 or char_length(v_nom) > 24 then raise exception 'Le nom du collectif doit faire entre 3 et 24 caractères.'; end if;
+  if v_nom ~ '[<>]' or v_dev ~ '[<>]' or v_nom ~* 'https?:|www\.' or v_dev ~* 'https?:|www\.' then raise exception 'Pas de lien ni de balise.'; end if;
+  select * into l from public.wm_labels where user_id = v_uid for update;
+  if exists (select 1 from public.wm_collectifs_membres where user_id = v_uid) then raise exception 'Tu fais déjà partie d''un collectif.'; end if;
+  if exists (select 1 from public.wm_collectifs where lower(nom) = lower(v_nom)) then raise exception 'Ce nom est déjà pris.'; end if;
+  insert into public.wm_collectifs (nom, devise, logo) values (v_nom, v_dev, l.logo) returning id into v_id;
+  insert into public.wm_collectifs_membres (user_id, collectif_id, role) values (v_uid, v_id, 'fondateur');
+  insert into public.wm_collectifs_mur (collectif_id, genre, texte) values (v_id, 'info', l.nom || ' fonde le collectif.');
+  perform public.wm_actu('label', l.nom || ' fonde le collectif « ' || v_nom || ' ».', v_uid);
+  return public.wm_collectifs_vue(v_uid);
+end $$;
+create or replace function public.wm_collectif_rejoindre(p_id uuid) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); c record; v_nom text;
+begin
+  select * into c from public.wm_collectifs where id = p_id for update; if not found then raise exception 'Ce collectif n''existe plus.'; end if;
+  if exists (select 1 from public.wm_collectifs_membres where user_id = v_uid) then raise exception 'Tu fais déjà partie d''un collectif.'; end if;
+  if not c.ouvert then raise exception 'Ce collectif est fermé.'; end if;
+  if (select count(*) from public.wm_collectifs_membres where collectif_id = p_id) >= public.wm_collectif_places() then raise exception 'Ce collectif est complet.'; end if;
+  insert into public.wm_collectifs_membres (user_id, collectif_id) values (v_uid, p_id); select nom into v_nom from public.wm_labels where user_id = v_uid;
+  insert into public.wm_collectifs_mur (collectif_id, genre, texte) values (p_id, 'info', v_nom || ' rejoint le collectif.');
+  return public.wm_collectifs_vue(v_uid);
+end $$;
+-- Partir (sans argument) ou écarter un membre (fondateur). Le plus ancien reprend un collectif sans fondateur ; un collectif vide disparaît.
+create or replace function public.wm_collectif_quitter(p_joueur uuid default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); v_qui uuid := coalesce(p_joueur, v_uid); m record; v_nom text;
+begin
+  select * into m from public.wm_collectifs_membres where user_id = v_uid; if not found then raise exception 'Tu n''es dans aucun collectif.'; end if;
+  perform 1 from public.wm_collectifs where id = m.collectif_id for update;
+  if v_qui <> v_uid then
+    if m.role <> 'fondateur' then raise exception 'Seul le fondateur peut écarter un membre.'; end if;
+    if not exists (select 1 from public.wm_collectifs_membres where user_id = v_qui and collectif_id = m.collectif_id) then raise exception 'Ce label n''est pas dans ton collectif.'; end if;
+  end if;
+  delete from public.wm_collectifs_membres where user_id = v_qui and collectif_id = m.collectif_id; select nom into v_nom from public.wm_labels where user_id = v_qui;
+  if not exists (select 1 from public.wm_collectifs_membres where collectif_id = m.collectif_id) then delete from public.wm_collectifs where id = m.collectif_id;
+  else
+    insert into public.wm_collectifs_mur (collectif_id, genre, texte) values (m.collectif_id, 'info', coalesce(v_nom, 'Un label') || ' quitte le collectif.');
+    if not exists (select 1 from public.wm_collectifs_membres where collectif_id = m.collectif_id and role = 'fondateur') then
+      update public.wm_collectifs_membres set role = 'fondateur' where user_id = (select user_id from public.wm_collectifs_membres where collectif_id = m.collectif_id order by rejoint_le limit 1);
+    end if;
+  end if;
+  return public.wm_collectifs_vue(v_uid);
+end $$;
+create or replace function public.wm_collectif_regler(p_devise text, p_ouvert boolean) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); v_dev text := left(regexp_replace(trim(coalesce(p_devise, '')), '\s+', ' ', 'g'), 80); l record;
+begin
+  if v_dev ~ '[<>]' or v_dev ~* 'https?:|www\.' then raise exception 'Pas de lien ni de balise.'; end if; select * into l from public.wm_labels where user_id = v_uid;
+  update public.wm_collectifs c set devise = v_dev, ouvert = coalesce(p_ouvert, true), logo = l.logo from public.wm_collectifs_membres m where m.user_id = v_uid and m.role = 'fondateur' and c.id = m.collectif_id;
+  if not found then raise exception 'Seul le fondateur règle le collectif.'; end if; return public.wm_collectifs_vue(v_uid);
+end $$;
+create or replace function public.wm_collectif_ecrire(p_texte text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); v_t text := regexp_replace(trim(coalesce(p_texte, '')), '\s+', ' ', 'g'); v_c uuid;
+begin
+  select collectif_id into v_c from public.wm_collectifs_membres where user_id = v_uid for update; if not found then raise exception 'Tu n''es dans aucun collectif.'; end if;
+  if char_length(v_t) < 1 or char_length(v_t) > 240 then raise exception 'Entre 1 et 240 caractères.'; end if;
+  if v_t ~* 'https?:|www\.|[<>]' then raise exception 'Pas de lien ni de balise sur le mur.'; end if;
+  if exists (select 1 from public.wm_collectifs_mur where user_id = v_uid and le > now() - interval '2 seconds') then raise exception 'Doucement : un message à la fois.'; end if;
+  if (select count(*) from public.wm_collectifs_mur where user_id = v_uid and le > now() - interval '10 minutes') >= 30 then raise exception 'Trop de messages d''affilée. Reviens dans quelques minutes.'; end if;
+  insert into public.wm_collectifs_mur (collectif_id, user_id, texte) values (v_c, v_uid, v_t);
+  return public.wm_collectifs_vue(v_uid);
+end $$;
+-- Effacer un message : le sien, ou n'importe lequel quand on est fondateur
+create or replace function public.wm_collectif_effacer(p_id bigint) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record;
+begin
+  select * into m from public.wm_collectifs_membres where user_id = v_uid; if not found then raise exception 'Tu n''es dans aucun collectif.'; end if;
+  delete from public.wm_collectifs_mur where id = p_id and collectif_id = m.collectif_id and genre = 'mot' and (user_id = v_uid or m.role = 'fondateur');
+  if not found then raise exception 'Ce message ne peut pas être effacé.'; end if; return public.wm_collectifs_vue(v_uid);
+end $$;
+-- Le coup de main : trois par jour, un par label. Les artistes de l'autre reprennent des forces, et chacun y gagne.
+create or replace function public.wm_collectif_aider(p_joueur uuid) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record; v_j date := (now() at time zone 'Europe/Paris')::date; v_nom text; l record;
+begin
+  if p_joueur = v_uid then raise exception 'Un coup de main, c''est pour les autres.'; end if;
+  select * into m from public.wm_collectifs_membres where user_id = v_uid for update; if not found then raise exception 'Tu n''es dans aucun collectif.'; end if;
+  if not exists (select 1 from public.wm_collectifs_membres where user_id = p_joueur and collectif_id = m.collectif_id) then raise exception 'Ce label n''est pas dans ton collectif.'; end if;
+  if (select count(*) from public.wm_collectifs_aides where de = v_uid and jour = v_j) >= 3 then raise exception 'Tes trois coups de main du jour sont donnés.'; end if;
+  insert into public.wm_collectifs_aides (de, pour, jour, collectif_id) values (v_uid, p_joueur, v_j, m.collectif_id) on conflict do nothing; if not found then raise exception 'Tu as déjà aidé ce label aujourd''hui.'; end if;
+  update public.wm_contrats set forme = least(100, forme + 8), moral = least(100, moral + 4) where user_id = p_joueur and actif;
+  select * into l from public.wm_labels where user_id = v_uid; select nom into v_nom from public.wm_labels where user_id = p_joueur;
+  perform public.wm_payer(v_uid, 'defis', 'Coup de main à ' || v_nom, 500 * l.studio * l.studio * l.studio);
+  perform public.wm_message_ajouter(p_joueur, 'Ton collectif', 'Coup de main de ' || l.nom, 'Ses équipes sont passées au studio : tous tes artistes reprennent 8 points de forme et 4 de moral.');
+  insert into public.wm_collectifs_mur (collectif_id, genre, texte) values (m.collectif_id, 'info', l.nom || ' donne un coup de main à ' || v_nom || '.');
+  return public.wm_collectifs_vue(v_uid);
+end $$;
+create or replace function public.wm_collectif_palier(p_palier integer) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record; w record; l record; v_a bigint;
+begin
+  if p_palier is null or p_palier not between 1 and 5 then raise exception 'Palier inconnu.'; end if;
+  select * into m from public.wm_collectifs_membres where user_id = v_uid for update; if not found then raise exception 'Tu n''es dans aucun collectif.'; end if;
+  select * into w from public.wm_monde; select * into l from public.wm_labels where user_id = v_uid;
+  if public.wm_collectif_total(m.collectif_id) < public.wm_collectif_but(p_palier) then raise exception 'Ce palier n''est pas encore atteint.'; end if;
+  if public.wm_collectif_apport(v_uid, greatest(w.debut_le, m.rejoint_le), now()) < 10 then raise exception 'Apporte au moins 10 points au collectif pour toucher sa récompense.'; end if;
+  insert into public.wm_collectifs_paliers (user_id, saison, palier) values (v_uid, w.saison, p_palier) on conflict do nothing; if not found then raise exception 'Récompense déjà prise.'; end if;
+  v_a := 1500::bigint * l.studio * l.studio * l.studio * (array[2, 4, 8, 14, 24])[p_palier];
+  perform public.wm_payer(v_uid, 'defis', 'Collectif : palier ' || p_palier, v_a); perform public.wm_notoriete_gagner(v_uid, p_palier);
+  return public.wm_collectifs_vue(v_uid) || jsonb_build_object('gain', v_a);
+end $$;
+-- Fin de saison : ce qui n'a pas été réclamé est versé, et le classement des collectifs est annoncé
+create or replace function public.wm_collectifs_clore(p_saison integer, p_t0 timestamptz, p_t1 timestamptz) returns void language plpgsql security definer set search_path to 'public' as $$
+declare c record; m record; v_p integer; v_somme bigint; v_nb integer; v_a bigint; v_rang integer := 0;
+begin
+  for c in select k.id, k.nom, (select coalesce(sum(public.wm_collectif_apport(q.user_id, greatest(p_t0, q.rejoint_le), p_t1)), 0)::int from public.wm_collectifs_membres q where q.collectif_id = k.id) pts from public.wm_collectifs k order by 3 desc, k.fonde_le loop
+    v_rang := v_rang + 1; if c.pts <= 0 then continue; end if;
+    if v_rang = 1 then perform public.wm_actu('label', 'Le collectif « ' || c.nom || ' » termine la saison ' || p_saison || ' en tête, avec ' || c.pts || ' points.'); end if;
+    for m in select q.user_id, l.studio, public.wm_collectif_apport(q.user_id, greatest(p_t0, q.rejoint_le), p_t1) apport from public.wm_collectifs_membres q join public.wm_labels l on l.user_id = q.user_id where q.collectif_id = c.id loop
+      v_somme := 0; v_nb := 0;
+      if m.apport >= 10 then
+        for v_p in 1..5 loop
+          exit when c.pts < public.wm_collectif_but(v_p); insert into public.wm_collectifs_paliers (user_id, saison, palier) values (m.user_id, p_saison, v_p) on conflict do nothing;
+          if found then v_a := 1500::bigint * m.studio * m.studio * m.studio * (array[2, 4, 8, 14, 24])[v_p]; v_somme := v_somme + v_a; v_nb := v_nb + 1; perform public.wm_notoriete_gagner(m.user_id, v_p); end if;
+        end loop;
+      end if;
+      if v_somme > 0 then perform public.wm_payer(m.user_id, 'defis', 'Collectif : paliers de la saison ' || p_saison, v_somme); end if;
+      perform public.wm_message_ajouter(m.user_id, 'Ton collectif', c.nom || ' finit ' || v_rang || case when v_rang = 1 then 'er' else 'e' end || ' de la saison', c.pts || ' points à vous tous, dont ' || m.apport || ' de toi.' || case when v_nb > 0 then ' ' || v_nb || case when v_nb > 1 then ' paliers t''ont été versés : ' else ' palier t''a été versé : ' end || v_somme || ' €.' else '' end || ' Les compteurs repartent à zéro.');
+    end loop;
+  end loop;
+end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -2764,10 +2951,10 @@ end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
 do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
-  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer'];
+  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier'];
   v_nouvelles text[] := array['wm_notoriete_gagner','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel'];
+  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
