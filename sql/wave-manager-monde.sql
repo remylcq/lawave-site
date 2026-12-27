@@ -453,6 +453,7 @@ begin
     end loop;
   end loop;
   perform public.wm_coupe_jouer(m.saison, m.journee);
+  perform public.wm_menage();
   if m.journee >= 7 then perform public.wm_saison_clore();
   else update public.wm_monde set journee = journee + 1, cloture_le = ((cloture_le at time zone 'Europe/Paris') + interval '1 day') at time zone 'Europe/Paris'; end if;
 end $$;
@@ -2095,6 +2096,15 @@ begin
   end loop;
   return jsonb_build_object('n', v_n, 'cout', v_cout, 'noms', array_to_string(v_noms[1:4], ', ') || case when v_n > 4 then '…' else '' end, 'argent', (select argent from public.wm_labels where user_id = v_uid));
 end $$;
+-- 16 quindecies. Le ménage de chaque clôture : les journaux anciens s'effacent, ce qui sert aux objectifs et aux records reste ─────
+create or replace function public.wm_menage() returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  delete from public.wm_finances where cree_le < now() - interval '45 days';
+  delete from public.wm_encheres where etat not in ('ouverte', 'conclue') and fin_le < now() - interval '3 days';
+  delete from public.wm_offres where etat not in ('attente', 'acceptee') and coalesce(clos_le, expire_le) < now() - interval '14 days';
+  delete from public.wm_conferences where le < now() - interval '30 days';
+  delete from public.wm_collectifs_mur x where x.id < (select min(y.id) from (select k.id from public.wm_collectifs_mur k where k.collectif_id = x.collectif_id order by k.id desc limit 200) y);
+end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -3432,7 +3442,7 @@ do $$ declare f record; v_ouvertes text[] := array['wm_rappeler','wm_produire_to
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
   v_nouvelles text[] := array['wm_complicite','wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_anciens','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
+  'wm_anciens','wm_menage','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
