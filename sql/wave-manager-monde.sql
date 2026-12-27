@@ -283,7 +283,8 @@ create or replace function public.wm_carriere(p_uid uuid, p_artiste uuid) return
     'note', (select coalesce(round(avg(note), 1), 0) from public.wm_concerts where user_id = p_uid and artist_id = p_artiste and etat = 'fini'),
     'spectateurs', (select coalesce(sum(public), 0) from public.wm_concerts where user_id = p_uid and artist_id = p_artiste and etat = 'fini'),
     'derniers', coalesce((select jsonb_agg(jsonb_build_object('titre', x.titre, 'type', x.type, 'qualite', x.qualite, 'ventes', x.ventes_encaissees, 'certif', x.certif, 'rang', x.meilleur_rang, 'il_y_a_s', round(extract(epoch from (now() - x.sortie_le)))) order by x.sortie_le desc)
-      from (select * from public.wm_projets where user_id = p_uid and artist_id = p_artiste and etat = 'sorti' order by sortie_le desc limit 6) x), '[]'::jsonb)) $$;
+      from (select * from public.wm_projets where user_id = p_uid and artist_id = p_artiste and etat = 'sorti' order by sortie_le desc limit 6) x), '[]'::jsonb),
+    'complice', (select jsonb_build_object('nom', p.nom, 'n', least(5, count(*))) from (select case when artist_id = p_artiste then feat_id else artist_id end autre from public.wm_projets where user_id = p_uid and etat = 'sorti' and feat_id is not null and p_artiste in (artist_id, feat_id)) d join public.wm_profils p on p.artist_id = d.autre group by p.artist_id, p.nom order by count(*) desc, p.nom limit 1)) $$;
 
 -- 6. Labels rivaux ─────────────────────────────────────────────────────────────────────────────────
 create or replace function public.wm_rivaux_recruter(p_max integer) returns integer language plpgsql security definer set search_path to 'public' as $$
@@ -605,7 +606,11 @@ create or replace function public.wm_feat_cout(p_uid uuid, p_feat uuid, p_type t
     else (select round(salaire * 5 * case p_type when 'album' then 2 when 'ep' then 1.5 else 1 end) from public.wm_profils where artist_id = p_feat) end::bigint $$;
 -- Le public se lasse des sorties trop rapprochées : un artiste qui publie sans arrêt vend de moins en moins.
 create or replace function public.wm_demande(p_uid uuid, p_artiste uuid) returns numeric language sql stable security definer set search_path to 'public' as $$
-  select greatest(0.3, round(1 / (1 + 0.24 * coalesce(sum(case type when 'album' then 4 when 'ep' then 2 else 1 end), 0)), 2)) from public.wm_projets where user_id = p_uid and artist_id = p_artiste and debut_le > now() - interval '8 hours' $$;
+  -- Le tout premier titre d'un label profite de la curiosité : 1,6.
+  select case when not exists (select 1 from public.wm_projets where user_id = p_uid) then 1.6 else greatest(0.3, round(1 / (1 + 0.24 * coalesce(sum(case type when 'album' then 4 when 'ep' then 2 else 1 end), 0)), 2)) end from public.wm_projets where user_id = p_uid and artist_id = p_artiste and debut_le > now() - interval '8 hours' $$;
+-- La complicité : chaque titre enregistré ensemble rapproche deux artistes (5 au plus) et leurs prochains titres communs y gagnent.
+create or replace function public.wm_complicite(p_uid uuid, p_a uuid, p_b uuid) returns integer language sql stable security definer set search_path to 'public' as $$
+  select least(5, count(*))::int from public.wm_projets where user_id = p_uid and etat = 'sorti' and ((artist_id = p_a and feat_id = p_b) or (artist_id = p_b and feat_id = p_a)) $$;
 create or replace function public.wm_projet_apercu(p_id uuid, p_type text, p_tier text, p_theme text, p_feat uuid default null, p_promo text default 'aucune') returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
 declare v_uid uuid := public.wm_joueur(); l record; c record; f record; v_def jsonb; v_dem numeric; v_att jsonb; v_q numeric; v_prod bigint; v_promo bigint; v_feat bigint; v_t numeric; v_mult numeric; v_las integer; v_dmd numeric := public.wm_demande(v_uid, p_id);
 begin
@@ -616,11 +621,11 @@ begin
   v_def := public.wm_projet_def(p_type); v_dem := round(c.dem * (1 + 0.05 * public.wm_progres_total(c.progres))); v_att := public.wm_attrs_effectifs(c.attrs, c.progres);
   v_prod := round(v_dem * (v_def ->> 'cout')::numeric * public.wm_tier_coef(p_tier)); v_promo := round(v_dem * coalesce((select cout from public.wm_promos() where code = p_promo), 0) * case p_type when 'album' then 3 when 'ep' then 1.8 else 1 end);
   v_feat := case when p_feat is null then 0 else public.wm_feat_cout(v_uid, p_feat, p_type) end; v_las := public.wm_lassitude(v_uid, p_id, p_theme);
-  v_q := public.wm_qualite_projet(v_att, p_tier, l.studio, c.forme, p_theme, f.niveau, public.wm_niveau_effectif(c.niveau, c.progres), v_las, public.wm_inst(v_uid, 'enregistrement'), public.wm_staff_niv(v_uid, 'ingenieur'));
+  v_q := public.wm_qualite_projet(v_att, p_tier, l.studio, c.forme, p_theme, f.niveau, public.wm_niveau_effectif(c.niveau, c.progres), v_las, public.wm_inst(v_uid, 'enregistrement'), public.wm_staff_niv(v_uid, 'ingenieur')) + 2 * public.wm_complicite(v_uid, p_id, p_feat);
   v_t := coalesce((public.wm_tendances(public.wm_bloc()) ->> p_theme)::numeric, 1);
   v_mult := v_dmd * v_dem * (v_def ->> 'ventes')::numeric * (0.85 + c.hype / 100.0) * v_t * public.wm_coef_promo(p_promo, v_att) * public.wm_coef_feat(f.fans) * (1 + 0.08 * public.wm_staff_niv(v_uid, 'presse'));
   return jsonb_build_object('production', v_prod, 'promo', v_promo, 'feat', v_feat, 'cout', v_prod + v_promo + v_feat, 'argent', l.argent, 'qualite_min', greatest(5, least(99, round(v_q - 6))), 'qualite_max', greatest(5, least(99, round(v_q + 6))),
-    'ventes_min', round(v_mult * power(greatest(5, least(99, v_q - 6)) / 100, 2)), 'ventes_max', round(v_mult * power(greatest(5, least(99, v_q + 6)) / 100, 2)), 'tendance', v_t, 'lassitude', v_las, 'demande', v_dmd, 'duree_s', (v_def ->> 'duree_s')::int);
+    'ventes_min', round(v_mult * power(greatest(5, least(99, v_q - 6)) / 100, 2)), 'ventes_max', round(v_mult * power(greatest(5, least(99, v_q + 6)) / 100, 2)), 'tendance', v_t, 'lassitude', v_las, 'complicite', public.wm_complicite(v_uid, p_id, p_feat), 'demande', v_dmd, 'duree_s', (v_def ->> 'duree_s')::int);
 end $$;
 drop function if exists public.wm_lancer_projet(uuid, text, text, text);
 create or replace function public.wm_lancer_projet(p_id uuid, p_type text, p_titre text, p_tier text, p_theme text default 'vecu', p_feat uuid default null, p_promo text default 'aucune') returns jsonb language plpgsql security definer set search_path to 'public' as $$
@@ -668,7 +673,7 @@ create or replace function public.wm_invites(p_q text default '', p_artiste uuid
 declare v_uid uuid := public.wm_joueur(); v_not integer; v_q text := translate(lower(trim(coalesce(p_q, ''))), 'àâäéèêëîïôöùûüç', 'aaaeeeeiioouuuc');
 begin
   select notoriete into v_not from public.wm_labels where user_id = v_uid;
-  return coalesce((select jsonb_agg(jsonb_build_object('id', x.artist_id, 'nom', x.nom, 'photo', x.photo_url, 'niveau', x.niveau, 'fans', x.fans, 'mien', x.mien, 'cout', x.cout) order by x.mien desc, x.niveau desc) from (
+  return coalesce((select jsonb_agg(jsonb_build_object('id', x.artist_id, 'nom', x.nom, 'photo', x.photo_url, 'niveau', x.niveau, 'fans', x.fans, 'mien', x.mien, 'cout', x.cout, 'complicite', public.wm_complicite(v_uid, p_artiste, x.artist_id)) order by x.mien desc, x.niveau desc) from (
     select p.artist_id, p.nom, a.photo_url, p.niveau, p.fans, (c.user_id is not null) mien, case when c.user_id is not null then 0 else p.salaire * 5 end cout
     from public.wm_profils p join public.artists a on a.id = p.artist_id left join public.wm_contrats c on c.artist_id = p.artist_id and c.actif and c.user_id = v_uid
     where p.artist_id is distinct from p_artiste and (c.user_id is not null or public.wm_notoriete_requise(p.niveau) <= v_not + 30) and (v_q = '' or translate(lower(p.nom), 'àâäéèêëîïôöùûüç', 'aaaeeeeiioouuuc') like '%' || v_q || '%')
@@ -1161,7 +1166,7 @@ begin
     for c in select p.nom from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.moral < 40 order by ct.moral limit 1 loop
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Moral bas : ' || c.nom, 'd', 'Un entretien ou un meilleur salaire peut aider.', 'ecran', 'Effectif', 'i', 'moral')); end loop;
     if exists (select 1 from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.entrainement is null and public.wm_plafond_points(p.niveau, least(99, p.potentiel + public.wm_inst(v_uid, 'formation')), ct.progres) > 0) then
-      v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des artistes peuvent progresser', 'd', 'Choisis un entraînement dans leur fiche.', 'ecran', 'Effectif', 'i', 'entrainer')); end if;
+      v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des artistes peuvent progresser', 'd', 'Lance leur entraînement en un clic.', 'ecran', 'Effectif/Caractéristiques', 'i', 'entrainer')); end if;
     if v_n >= 2 and exists (select 1 from public.wm_coupe_matchs k where k.saison = m.saison and k.joue_le is null and (k.a_user = v_uid or k.b_user = v_uid) and k.tour = m.journee - 7 + public.wm_coupe_tours(m.saison)) and not exists (select 1 from public.wm_compos where user_id = v_uid and maj_le > now() - interval '20 hours') then
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Match de coupe ce soir', 'd', 'Vérifie ta composition avant 20 h.', 'ecran', 'Compétition/Coupe', 'i', 'coupe')); end if;
     if v_n >= 2 and (select count(*) from public.wm_battles where a_user = v_uid and le >= public.wm_minuit()) < 3 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des battles t''attendent', 'd', 'Défie un label et fais grimper ta cote.', 'ecran', 'Compétition/Battles', 'i', 'battle')); end if;
@@ -2036,6 +2041,33 @@ begin
           from public.wm_prix x where x.artist_id = p_id and x.categorie <> 'label'
       ) u where u.le is not null order by u.le desc limit 30) f), '[]'::jsonb));
 end $$;
+-- 16 terdecies. Produire pour tous : pour chaque artiste libre, le meilleur thème et la gamme la plus rentable, en un geste ─────
+create or replace function public.wm_produire_tous(p_type text default 'single', p_essai boolean default true) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); c record; t record; v_tier text; a jsonb; v_g numeric; v_mieux numeric; v_b jsonb; v_th text; v_ti text; v_n integer := 0; v_cout bigint := 0; v_gain numeric := 0; v_reste bigint; v_passes integer := 0;
+begin
+  if p_type is null or p_type not in ('single', 'ep', 'album') then raise exception 'Type de projet inconnu.'; end if;
+  perform public.wm_regler(v_uid);
+  select argent into v_reste from public.wm_labels where user_id = v_uid;
+  if p_type = 'album' and (select studio from public.wm_labels where user_id = v_uid) < 3 then raise exception 'Il faut un label de niveau 3 pour produire un album.'; end if;
+  begin   -- l'aperçu lance pour de vrai puis annule tout : le devis est exact
+  for c in select ct.artist_id, ct.fin_le, ct.auto, p.nom from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and not exists (select 1 from public.wm_projets q where q.user_id = v_uid and q.artist_id = ct.artist_id and q.etat = 'production') order by p.niveau desc, p.nom loop
+    v_mieux := 0; v_th := null;
+    for t in select code from public.wm_themes() loop
+      foreach v_tier in array array['basique', 'standard', 'premium'] loop
+        a := public.wm_projet_apercu(c.artist_id, p_type, v_tier, t.code);
+        v_g := ((a ->> 'ventes_min')::numeric + (a ->> 'ventes_max')::numeric) / 2 - (a ->> 'cout')::numeric;
+        if v_g > v_mieux and (a ->> 'cout')::bigint <= v_reste and (c.auto or now() + (a ->> 'duree_s')::int * interval '1 second' <= c.fin_le) then v_mieux := v_g; v_th := t.code; v_ti := v_tier; v_b := a; end if;
+      end loop;
+    end loop;
+    if v_th is null then v_passes := v_passes + 1; continue; end if;
+    perform public.wm_lancer_projet(c.artist_id, p_type, public.wm_titre_auto(gen_random_uuid()::text), v_ti, v_th);
+    v_n := v_n + 1; v_cout := v_cout + (v_b ->> 'cout')::bigint; v_reste := v_reste - (v_b ->> 'cout')::bigint; v_gain := v_gain + v_mieux;
+  end loop;
+  if p_essai then raise exception 'essai' using errcode = 'WM001'; end if;
+  exception when sqlstate 'WM001' then null;
+  end;
+  return jsonb_build_object('n', v_n, 'passes', v_passes, 'cout', v_cout, 'benefice', round(v_gain), 'argent', (select argent from public.wm_labels where user_id = v_uid), 'projets', case when p_essai then null else public.wm_projets() end);
+end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -2183,7 +2215,7 @@ begin
     select f.nom, f.niveau, f.fans into v_feat from public.wm_profils f where f.artist_id = v_pr.feat_id;
     v_q := public.wm_qualite_projet(v_att, v_pr.tier, v_label.studio, v_pr.cforme, v_pr.theme, v_feat.niveau, public.wm_niveau_effectif(v_pr.pniv, v_pr.progres),
              (select count(*)::int from (select x.theme from public.wm_projets x where x.user_id = p_uid and x.artist_id = v_pr.artist_id and x.etat = 'sorti' order by x.sortie_le desc limit 3) y where y.theme = v_pr.theme),
-             v_enr, public.wm_staff_niv(p_uid, 'ingenieur'))
+             v_enr, public.wm_staff_niv(p_uid, 'ingenieur')) + 2 * public.wm_complicite(p_uid, v_pr.artist_id, v_pr.feat_id)
            + ((hashtext(p_uid::text || ':' || v_pr.id::text) & 2147483647) % 13) - 6;
     v_q := greatest(5, least(99, round(v_q)));
     v_hg := round((v_q - 42) * 0.35 * case v_pr.type when 'album' then 1.8 when 'ep' then 1.3 else 1 end + coalesce((select hype from public.wm_promos() where code = v_pr.promo), 0) + v_com * 0.6)::int;
@@ -3291,7 +3323,9 @@ AS $function$
     (56, 'public100k', 'Cent mille voix', 'Réunis 100 000 spectateurs, tous concerts et tournées confondus.', 'spectateurs', 100000::bigint, 250000, 3, 'Concerts'),
     (57, 'public1m', 'Un million de voix', 'Réunis 1 000 000 de spectateurs.', 'spectateurs', 1000000::bigint, 3000000, 6, 'Concerts'),
     (58, 'certif50', 'Plus un mur de libre', 'Obtiens cinquante certifications.', 'certifs', 50::bigint, 5000000, 6, 'Studio'),
-    (59, 'champion5', 'Dynastie', 'Gagne cinq championnats.', 'titres', 5::bigint, 10000000, 8, 'Compétition')
+    (59, 'champion5', 'Dynastie', 'Gagne cinq championnats.', 'titres', 5::bigint, 10000000, 8, 'Compétition'),
+    (60, 'duo3', 'Ça matche', 'Fais enregistrer trois titres au même duo.', 'duo', 3::bigint, 20000, 1, 'Studio'),
+    (61, 'duo5', 'Duo inséparable', 'Fais enregistrer cinq titres au même duo.', 'duo', 5::bigint, 120000, 2, 'Studio')
   ) t(ord, code, titre, descr, mesure, but, argent, notoriete, ecran);
   $function$;
 
@@ -3316,6 +3350,7 @@ AS $function$
     'complets', (select count(*) from public.wm_concerts where user_id = p_uid and etat = 'fini' and public >= places),
     'note10',   (select coalesce(round(max(note) * 10), 0) from public.wm_concerts where user_id = p_uid and etat = 'fini'),
     'battles',  (select count(*) from public.wm_battles where a_user = p_uid and gagne),
+    'duo', (select coalesce(max(n), 0) from (select count(*) n from public.wm_projets where user_id = p_uid and etat = 'sorti' and feat_id is not null group by least(artist_id, feat_id), greatest(artist_id, feat_id)) d),
     'tournees', (select count(*) from public.wm_tournees where user_id = p_uid and etat = 'finie'),
     'partenaires', (select count(*) from public.wm_partenaires where user_id = p_uid),
     'collectif', (select count(*) from public.wm_collectifs_membres where user_id = p_uid),
@@ -3362,9 +3397,9 @@ begin
 end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
-do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_parcours','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
+do $$ declare f record; v_ouvertes text[] := array['wm_produire_tous','wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_parcours','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
-  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
+  v_nouvelles text[] := array['wm_complicite','wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
   'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
