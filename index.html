@@ -4733,6 +4733,12 @@
   .vis-att-nav button:disabled{opacity:.35; cursor:default;}
   .vis-att-fermer{position:absolute; right:12px; top:10px; width:34px; height:34px; border-radius:50%; border:0; background:rgba(255,255,255,.1); color:#fff; cursor:pointer; font-size:16px; z-index:2;}
   .vis-att-aide{font-size:12px; color:var(--muted,#8b93a1);}
+  /* La fenêtre est hors de #page-admin et de .admin-actions : ses boutons rouges ont leurs styles ici. */
+  .vis-att-texte > span{align-self:flex-start;}
+  .vis-att-nav{padding-right:40px;}
+  .vis-att-boite .vis-att-barre .reject,.vis-att-boite .att-suppr-artiste{font:inherit; font-size:14px; font-weight:600; line-height:1.3; border-radius:999px; cursor:pointer; color:#ff8b80; border:1px solid rgba(229,105,92,.55); background:rgba(229,105,92,.12); transition:background .2s ease, color .2s ease, border-color .2s ease;}
+  .vis-att-boite .att-suppr-artiste{flex:none; margin-top:4px; padding:7px 14px; font-size:13px; background:transparent; border-color:rgba(229,105,92,.35);}
+  .vis-att-boite .vis-att-barre .reject:hover,.vis-att-boite .att-suppr-artiste:hover{background:#e5695c; color:#fff; border-color:transparent;}
   @media (max-width:700px){ .vis-att-boite{grid-template-columns:1fr; gap:14px; padding:14px;} .vis-att-pochette{max-width:360px; margin:0 auto; width:100%;} }
   #page-admin .attente-case{width:18px; height:18px; margin:2px 12px 0 0; flex:none; accent-color:var(--blue-bright); cursor:pointer;}
   #page-admin .attente-case-vide{width:18px; height:18px; margin:2px 12px 0 0; flex:none;}
