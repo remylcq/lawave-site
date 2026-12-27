@@ -2089,7 +2089,7 @@ begin
     exit when v_n >= v_pl; v_p := 6 * c.salaire; continue when v_cout + v_p > l.argent;
     v_n := v_n + 1; v_cout := v_cout + v_p; v_noms := v_noms || c.nom;
     if not p_essai then
-      update public.wm_contrats set actif = true, fin_motif = null, auto = true, debut_le = now(), fin_le = now() + greatest(duree_s, 3600) * interval '1 second', salaire = c.salaire, prime = v_p, moral = greatest(moral, 55), forme = greatest(forme, 70), revenu_derniere = 0, hype_le = now(), promo_fin = null, promo_dispo = now(), scene_dispo = now() where id = c.contrat;
+      update public.wm_contrats set actif = true, fin_motif = null, auto = true, debut_le = now(), fin_le = now() + greatest(duree_s, 3600) * interval '1 second', salaire = c.salaire, prime = v_p, moral = greatest(moral, 55), forme = greatest(forme, 70), revenu_derniere = round((select x.salaire from public.wm_profils x where x.artist_id = c.artist_id) * 1.26), hype_le = now(), promo_fin = null, promo_dispo = now(), scene_dispo = now() where id = c.contrat;
       perform public.wm_payer(v_uid, 'signature', 'Retour de ' || c.nom, -v_p);
     end if;
   end loop;
@@ -3272,7 +3272,11 @@ begin
     delete from public.wm_evenements where user_id = v_uid;
     delete from public.wm_objectifs_faits where user_id = v_uid;
     delete from public.wm_concerts where user_id = v_uid; delete from public.wm_dossiers where user_id = v_uid; delete from public.wm_offres where v_uid in (vendeur, acheteur);
-    delete from public.wm_missions where user_id = v_uid; delete from public.wm_trophees where user_id = v_uid; delete from public.wm_defis_faits where user_id = v_uid; delete from public.wm_historique where user_id = v_uid; delete from public.wm_ligue where user_id = v_uid;
+    delete from public.wm_missions where user_id = v_uid; delete from public.wm_trophees where user_id = v_uid; delete from public.wm_defis_faits where user_id = v_uid; delete from public.wm_historique where user_id = v_uid;
+    delete from public.wm_ambitions where user_id = v_uid; delete from public.wm_conferences where user_id = v_uid; delete from public.wm_entretiens where user_id = v_uid; delete from public.wm_partenaires where user_id = v_uid; delete from public.wm_pourparlers where user_id = v_uid; delete from public.wm_tournees where user_id = v_uid; delete from public.wm_compos where user_id = v_uid; delete from public.wm_battles where a_user = v_uid;
+    -- un label rival reprend la place laissée : la poule garde ses dix labels
+    update public.wm_ligue x set user_id = null, rival_id = (select r.id from public.wm_rivaux r where not exists (select 1 from public.wm_ligue k where k.saison = x.saison and k.division = x.division and k.groupe = x.groupe and k.rival_id = r.id) order by abs(r.division - x.division), r.force limit 1) where x.user_id = v_uid and x.saison = (select saison from public.wm_monde);
+    delete from public.wm_ligue where user_id = v_uid;
     update public.wm_testeurs set argent_avant = case when illimite then 10000 end where user_id = v_uid;
     update public.wm_labels set argent = 10000, notoriete = 0, notor_frac = 0, gain_total = 0, studio = 1, division = 5, installations = '{}'::jsonb, maj_le = now(), vu_le = now(), cree_le = now() where user_id = v_uid;
 
