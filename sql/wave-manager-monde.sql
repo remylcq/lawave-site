@@ -14,6 +14,7 @@ alter table public.wm_labels add column if not exists logo jsonb not null defaul
 alter table public.wm_labels add column if not exists dossier_le timestamptz not null default now();
 alter table public.wm_labels add column if not exists offre_le timestamptz not null default now();
 alter table public.wm_labels add column if not exists installations jsonb not null default '{}'::jsonb;
+alter table public.wm_labels add column if not exists absence jsonb;
 alter table public.wm_contrats add column if not exists hype numeric(6,2) not null default 15;
 alter table public.wm_contrats add column if not exists scene_dispo timestamptz not null default now();
 alter table public.wm_contrats add column if not exists hype_le timestamptz not null default now();
@@ -520,6 +521,7 @@ begin
   delete from public.wm_rivaux_sorties where sortie_le < now() - interval '9 days';
   update public.wm_monde set tick_le = now();
   perform public.wm_parcours_noter(); perform public.wm_encheres_cloturer(); perform public.wm_encheres_renouveler(); perform public.wm_rivaux_encherir(); perform public.wm_offres_expirer();
+  perform public.wm_absents_regler((select cloture_le from public.wm_monde) <= now());
   -- Meilleures places des sorties des joueurs
   for x in select t.*, l.nom as label from (select * from public.wm_top_a(true, now()) union all select * from public.wm_top_a(false, now())) t join public.wm_labels l on l.user_id = t.joueur where t.rang <= 50 loop
     select meilleur_rang into i from public.wm_projets where id = x.id;
@@ -2105,6 +2107,23 @@ begin
   delete from public.wm_conferences where le < now() - interval '30 days';
   delete from public.wm_collectifs_mur x where x.id < (select min(y.id) from (select k.id from public.wm_collectifs_mur k where k.collectif_id = x.collectif_id order by k.id desc limit 200) y);
 end $$;
+-- 16 sexdecies. Les absents : le serveur sort les titres prêts sans attendre leur joueur, et garde le bilan pour son retour ─────
+create or replace function public.wm_rapport_fusion(a jsonb, b jsonb) returns jsonb language sql immutable set search_path to 'public' as $$
+  select case when a is null then b when b is null then a else jsonb_build_object('secondes', (a ->> 'secondes')::bigint + (b ->> 'secondes')::bigint, 'gains', (a ->> 'gains')::bigint + (b ->> 'gains')::bigint,
+    'evenements', case when jsonb_array_length(a -> 'evenements') > 60 then a -> 'evenements' else (a -> 'evenements') || (b -> 'evenements') end) end $$;
+create or replace function public.wm_absents_regler(p_tous boolean) returns integer language plpgsql security definer set search_path to 'public' as $$
+declare x record; r jsonb; n integer := 0;
+begin
+  for x in select l.user_id from public.wm_labels l
+    where ((p_tous or l.maj_le < now() - interval '10 minutes') and exists (select 1 from public.wm_projets p where p.user_id = l.user_id and p.etat = 'production' and p.sortie_le <= now()))
+       or (l.vu_le < now() - interval '7 days' and exists (select 1 from public.wm_contrats c where c.user_id = l.user_id and c.actif and c.fin_le <= now()))
+    for update of l skip locked
+  loop
+    r := public.wm_regler(x.user_id); n := n + 1;
+    update public.wm_labels set absence = public.wm_rapport_fusion(absence, r) where user_id = x.user_id;
+  end loop;
+  return n;
+end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -2275,14 +2294,14 @@ begin
   for v_pr in
     select * from public.wm_projets
     where user_id = p_uid and etat = 'sorti' and sortie_le < v_now
-      and sortie_le + (8 * duree_s) * interval '1 second' > v_t0
+      and sortie_le + (8 * duree_s) * interval '1 second' > v_label.maj_le
     order by id
   loop
     v_pay := 0;
     for v_k in 0..7 loop
       v_cs := v_pr.sortie_le + (v_k * v_pr.duree_s) * interval '1 second';
       v_ce := v_cs + v_pr.duree_s * interval '1 second';
-      v_ov := extract(epoch from (least(v_ce, v_now) - greatest(v_cs, v_t0)));
+      v_ov := extract(epoch from (least(v_ce, v_now) - greatest(v_cs, v_label.maj_le)));
       if v_ov > 0 then v_pay := v_pay + v_pr.ventes_total * public.wm_poids_ventes(v_k) * v_ov / v_pr.duree_s; end if;
     end loop;
     v_pay := round(v_pay * (1 + 0.08 * public.wm_staff_niv(p_uid, 'presse')));
@@ -2500,9 +2519,9 @@ begin
   end if;
 
   perform public.wm_monde_tick(false);
-  v_rapport := public.wm_regler(v_uid);
+  v_rapport := public.wm_rapport_fusion((select absence from public.wm_labels where user_id = v_uid), public.wm_regler(v_uid));
   perform public.wm_vie(v_uid);
-  update public.wm_labels set vu_le = now() where user_id = v_uid;
+  update public.wm_labels set vu_le = now(), absence = null where user_id = v_uid;
   select * into v_label from public.wm_labels where user_id = v_uid;
   select apparence into v_perso from public.wm_personnages where user_id = v_uid;
   if v_label.user_id is not null then v_taux := public.wm_taux(v_uid); end if;
@@ -3288,7 +3307,7 @@ begin
     update public.wm_ligue x set user_id = null, rival_id = (select r.id from public.wm_rivaux r where not exists (select 1 from public.wm_ligue k where k.saison = x.saison and k.division = x.division and k.groupe = x.groupe and k.rival_id = r.id) order by abs(r.division - x.division), r.force limit 1) where x.user_id = v_uid and x.saison = (select saison from public.wm_monde);
     delete from public.wm_ligue where user_id = v_uid;
     update public.wm_testeurs set argent_avant = case when illimite then 10000 end where user_id = v_uid;
-    update public.wm_labels set argent = 10000, notoriete = 0, notor_frac = 0, gain_total = 0, studio = 1, division = 5, installations = '{}'::jsonb, maj_le = now(), vu_le = now(), cree_le = now() where user_id = v_uid;
+    update public.wm_labels set argent = 10000, notoriete = 0, notor_frac = 0, gain_total = 0, studio = 1, division = 5, installations = '{}'::jsonb, absence = null, maj_le = now(), vu_le = now(), cree_le = now() where user_id = v_uid;
 
   elsif p_action is distinct from 'etat' then
     raise exception 'Action inconnue.';
@@ -3442,7 +3461,7 @@ do $$ declare f record; v_ouvertes text[] := array['wm_rappeler','wm_produire_to
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
   v_nouvelles text[] := array['wm_complicite','wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_anciens','wm_menage','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
+  'wm_anciens','wm_menage','wm_rapport_fusion','wm_absents_regler','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
