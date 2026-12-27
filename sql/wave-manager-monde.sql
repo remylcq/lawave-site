@@ -926,6 +926,8 @@ begin
 end $$;
 
 -- 14. Défis du jour ────────────────────────────────────────────────────────────────────────────────
+-- Le loyer ne court qu'à partir du premier artiste : un débutant ne se vide pas les poches en réfléchissant.
+create or replace function public.wm_loyer_min(p_uid uuid) returns integer language sql stable security definer set search_path to 'public' as $$ select case when exists (select 1 from public.wm_contrats where user_id = p_uid and actif) then 20 else 0 end $$;
 create or replace function public.wm_defis_def() returns table(code text, titre text, mesure text, but integer, ecran text) language sql immutable set search_path to 'public' as $$
   values ('s1','Sors un projet','sorties',1,'Studio'),('s3','Sors trois projets','sorties',3,'Studio'),('q50','Sors un projet noté 50 ou plus','q50',1,'Studio'),('tend','Sors un projet sur un thème en vogue','tendance',1,'Studio'),('feat','Sors un projet avec un featuring','feat',1,'Studio'),
          ('c1','Donne un concert','concerts',1,'Concerts'),('c3','Donne trois concerts','concerts',3,'Concerts'),('c7','Obtiens 7 ou plus à un concert','c7',1,'Concerts'),('d2','Règle deux dossiers','dossiers',2,'Messages'),('b1','Gagne une battle','battles',1,'Compétition'),('b3','Dispute trois battles','battles_j',3,'Compétition'),('m1','Lance une mission de recrutement','missions',1,'Recrutement'),('sig','Signe ou prolonge un artiste','signatures',1,'Recrutement') $$;
@@ -942,7 +944,7 @@ declare v_t timestamptz := public.wm_minuit(); v_j date := (now() at time zone '
 begin
   select studio into v_s from public.wm_labels where user_id = p_uid;
   select jsonb_agg(jsonb_build_object('code', d.code, 'titre', d.titre, 'but', d.but, 'valeur', least(d.but, public.wm_defis_mesure(p_uid, d.mesure, v_t)), 'ecran', d.ecran, 'argent', 1500 * v_s * v_s * v_s, 'fait', exists (select 1 from public.wm_defis_faits f where f.user_id = p_uid and f.jour = v_j and f.code = d.code)) order by d.code) into v
-  from (select * from public.wm_defis_def() order by public.wm_alea(p_uid::text || v_j::text || code) limit 3) d;
+  from (select * from public.wm_defis_def() x where v_s > 2 or v_s = 2 and x.code not in ('s3', 'c7') or x.code in ('s1', 'c1', 'sig', 'tend', 'm1') order by public.wm_alea(p_uid::text || v_j::text || code) limit 3) d;
   return jsonb_build_object('defis', v, 'fin_s', round(extract(epoch from (v_t + interval '1 day' - now()))));
 end $$;
 create or replace function public.wm_defi_reclamer(p_code text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
@@ -1709,6 +1711,36 @@ begin
     if p.maxi > 0 then perform public.wm_message_ajouter(p.user_id, p.marque, case when v_a > 0 then 'Merci pour cette saison' else 'Une saison décevante' end, case when v_a > 0 then 'Objectif atteint ' || v_n || ' fois. Nous te versons ' || v_a || ' € de primes.' else 'Notre objectif n''a pas été atteint : pas de prime cette fois.' end || ' De nouvelles marques t''attendent dans tes finances.'); end if;
   end loop;
 end $$;
+-- 15 quinquies. Les records : ceux du label, et le record mondial (tous les joueurs) à battre ────────
+create or replace function public.wm_records() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur();
+begin
+  return jsonb_build_object('records', (select jsonb_agg(jsonb_build_object('code', d.code, 'nom', d.nom, 'unite', d.unite,
+      'valeur', coalesce(m.v, 0), 'detail', coalesce(m.detail, ''), 'artiste', m.artist_id, 'monde', coalesce(w.v, 0), 'label', coalesce(w.label, ''), 'joueur', w.user_id, 'moi', coalesce(w.user_id = v_uid, false)) order by d.ord)
+    from (values (1, 'public', 'Plus grande foule', 'nb'), (2, 'scene', 'Meilleur concert', 'note'), (3, 'recette', 'Meilleure recette de concert', 'eur'), (4, 'qualite', 'Sortie la mieux notée', 'cent'), (5, 'ventes', 'Plus grosses ventes', 'eur'), (6, 'vente', 'Plus gros transfert vendu', 'eur')) d(ord, code, nom, unite)
+    left join lateral (select * from public.wm_records_de(d.code, v_uid)) m on true
+    left join lateral (select r.*, l.nom label from public.wm_records_de(d.code, null) r join public.wm_labels l on l.user_id = r.user_id) w on true));
+end $$;
+-- La meilleure marque d'un joueur pour un record, ou de tous si aucun joueur n'est donné.
+create or replace function public.wm_records_de(p_code text, p_uid uuid) returns table(v numeric, detail text, artist_id uuid, user_id uuid) language plpgsql stable security definer set search_path to 'public' as $$
+begin
+  if p_code in ('public', 'scene', 'recette') then
+    return query select x.v, p.nom || ' — ' || s.nom, x.a, x.u from (
+        select case p_code when 'public' then c.public::numeric when 'scene' then c.note else (c.billetterie + c.merch)::numeric end v, c.artist_id a, c.user_id u, c.salle sa, c.fin_le f
+        from public.wm_concerts c where c.etat = 'fini' and (p_uid is null or c.user_id = p_uid)) x
+      join public.wm_profils p on p.artist_id = x.a join public.wm_salles() s on s.code = x.sa where x.v > 0 order by x.v desc, x.f limit 1;
+  elsif p_code in ('qualite', 'ventes') then
+    return query select x.v, '« ' || x.t || ' » — ' || p.nom, x.a, x.u from (
+        select case p_code when 'qualite' then pr.qualite::numeric else pr.ventes_total::numeric end v, pr.titre t, pr.artist_id a, pr.user_id u, pr.cree_le f
+        from public.wm_projets pr where pr.etat = 'sorti' and (p_uid is null or pr.user_id = p_uid)) x
+      join public.wm_profils p on p.artist_id = x.a where x.v > 0 order by x.v desc, x.f limit 1;
+  else
+    return query select o.montant::numeric, p.nom || ' — ' || coalesce(l.nom, r.nom, 'un autre label'), o.artist_id, o.vendeur from public.wm_offres o join public.wm_profils p on p.artist_id = o.artist_id
+      left join public.wm_labels l on l.user_id = o.acheteur left join public.wm_rivaux r on r.id = o.rival_id
+      where o.etat = 'acceptee' and o.vendeur is not null and (p_uid is null or o.vendeur = p_uid) order by o.montant desc, o.clos_le limit 1;
+  end if;
+end $$;
+
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -1913,7 +1945,7 @@ begin
     update public.wm_contrats set actif = false, fin_motif = 'terme' where id = v_ct.id;
   end loop;
 
-  v_charges := (20 + public.wm_staff_cout_min(p_uid)) / 60.0 * v_secs;
+  v_charges := (public.wm_loyer_min(p_uid) + public.wm_staff_cout_min(p_uid)) / 60.0 * v_secs;
   v_gains := v_rev_tot - v_sal_tot - v_ent_tot - v_charges;
   if v_secs > 600 then v_gains := greatest(0, v_gains) * 0.25; end if;      -- hors ligne : un quart du bénéfice courant, jamais de perte
   v_gains := v_gains + v_ventes;                                              -- les ventes des sorties sont dues en entier
@@ -2011,8 +2043,8 @@ begin
   end loop;
   return jsonb_build_object(
     'revenu_s', round(v_rev, 2), 'ventes_s', round(v_ventes, 2), 'salaires_s', round(v_sal, 2),
-    'entrainement_s', round(v_ent, 2), 'charges_s', round((20 + public.wm_staff_cout_min(p_uid)) / 60.0, 2),
-    'net_s', round(v_rev + v_ventes - v_sal - v_ent - (20 + public.wm_staff_cout_min(p_uid)) / 60.0, 2),
+    'entrainement_s', round(v_ent, 2), 'charges_s', round((public.wm_loyer_min(p_uid) + public.wm_staff_cout_min(p_uid)) / 60.0, 2),
+    'net_s', round(v_rev + v_ventes - v_sal - v_ent - (public.wm_loyer_min(p_uid) + public.wm_staff_cout_min(p_uid)) / 60.0, 2),
     'artistes', v_arts, 'projets', v_projs, 'gain_total', v_label.gain_total);
 end $function$;
 
@@ -3016,11 +3048,11 @@ begin
 end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
-do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
+do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
-  v_nouvelles text[] := array['wm_notoriete_gagner','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
+  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore'];
+  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
