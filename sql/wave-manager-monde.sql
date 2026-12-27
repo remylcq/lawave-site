@@ -5,6 +5,9 @@
 -- Fichier rejouable. À passer après tous les autres « wave-manager-*.sql ».
 -- ═══════════════════════════════════════════════════════════════════════════════════════════════════
 
+-- Certaines fonctions en appellent d'autres écrites plus bas : la vérification se fait à la fin, d'un bloc.
+set check_function_bodies = off;
+
 -- 1. Tables ─────────────────────────────────────────────────────────────────────────────────────────
 alter table public.wm_labels add column if not exists division smallint not null default 5;
 alter table public.wm_labels add column if not exists logo jsonb not null default '{}'::jsonb;
@@ -2420,6 +2423,14 @@ begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
     if f.proname = any (v_ouvertes) then execute format('grant execute on function %s to authenticated', f.sig); end if;
+  end loop;
+end $$;
+
+-- 18 bis. Vérification : chaque fonction doit être valide maintenant que toutes existent ───────────
+set check_function_bodies = on;
+do $$ declare f record; begin
+  for f in select p.oid, l.lanname from pg_proc p join pg_namespace n on n.oid = p.pronamespace join pg_language l on l.oid = p.prolang where n.nspname = 'public' and p.proname like 'wm\_%' and l.lanname in ('sql', 'plpgsql') loop
+    if f.lanname = 'sql' then perform pg_catalog.fmgr_sql_validator(f.oid); else perform plpgsql_validator(f.oid); end if;
   end loop;
 end $$;
 
