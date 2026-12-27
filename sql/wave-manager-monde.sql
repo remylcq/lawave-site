@@ -213,7 +213,7 @@ create or replace function public.wm_coef_feat(p_fans bigint) returns numeric la
   select case when p_fans is null then 1 else 1.05 + 0.2 * least(1, greatest(0, (ln(greatest(p_fans, 1000)::numeric) - 6.9) / 9.0)) end $$;
 create or replace function public.wm_streams(p_ventes numeric) returns bigint language sql immutable set search_path to 'public' as $$ select round(p_ventes * 300)::bigint $$;
 create or replace function public.wm_certif(p_streams numeric) returns text language sql immutable set search_path to 'public' as $$
-  select case when p_streams >= 50000000 then 'diamant' when p_streams >= 30000000 then 'platine' when p_streams >= 15000000 then 'or' end $$;
+  select case when p_streams >= 200000000 then 'diamant' when p_streams >= 60000000 then 'platine' when p_streams >= 20000000 then 'or' end $$;
 
 create or replace function public.wm_actu(p_type text, p_texte text, p_uid uuid default null, p_rival integer default null, p_artiste uuid default null) returns void language plpgsql security definer set search_path to 'public' as $$
 begin
@@ -241,7 +241,7 @@ begin
               when n >= 5.5 then array['De bonnes idées, qui méritaient un peu plus de temps.','Agréable, sans vraiment surprendre.','On attend la suite avec curiosité.','Efficace, mais un peu sage.']
               when n >= 4 then array['L''ensemble manque de relief.','Quelques éclairs, puis on décroche.','Le thème « ' || th || ' » ne lui va pas encore.','Trop vite sorti, sans doute.']
               else array['Rendez-vous manqué, on espère mieux la prochaine fois.','Rien n''accroche vraiment.','Il faudra retourner en studio.','Une étape à oublier vite.'] end;
-    v := v || jsonb_build_array(jsonb_build_object('media', m[1 + (dep + i) % 6], 'note', n, 'texte', t[1 + floor(public.wm_alea(p_cle || 't' || i) * 4)::int]));
+    v := v || jsonb_build_array(jsonb_build_object('media', m[1 + (dep + i) % 6], 'note', n, 'texte', t[1 + (floor(public.wm_alea(p_cle || 't') * 4)::int + i) % 4]));
   end loop;
   return v;
 end $$;
@@ -378,6 +378,7 @@ begin
   end if;
   select l.id into v_id from public.wm_ligue l join public.wm_rivaux r on r.id = l.rival_id where l.saison = v_s and l.division = v_d and l.groupe = v_g order by l.points, l.total, r.force limit 1;
   update public.wm_ligue set user_id = p_uid, rival_id = null, points = 0, total = 0, jours = '[]' where id = v_id;
+  perform public.wm_coupe_inscrire(p_uid);
 end $$;
 create or replace function public.wm_mon_rang(p_uid uuid) returns integer language plpgsql stable security definer set search_path to 'public' as $$
 declare l record; v integer;
@@ -409,6 +410,7 @@ begin
       end if;
     end loop;
   end loop;
+  perform public.wm_coupe_jouer(m.saison, m.journee);
   if m.journee >= 7 then perform public.wm_saison_clore();
   else update public.wm_monde set journee = journee + 1, cloture_le = ((cloture_le at time zone 'Europe/Paris') + interval '1 day') at time zone 'Europe/Paris'; end if;
 end $$;
@@ -443,6 +445,7 @@ begin
   delete from public.wm_ligue where saison < m.saison - 3 and user_id is null and rang_final > 3;
   for v_div in 1..5 loop perform public.wm_ligue_groupe_creer(m.saison, v_div, 1); end loop;
   for u in select user_id from public.wm_labels where vu_le > now() - interval '10 days' order by notoriete desc loop perform public.wm_ligue_inscrire(u.user_id); end loop;
+  perform public.wm_coupe_tirer(m.saison, 1);
 end $$;
 
 create or replace function public.wm_monde_tick(p_force boolean default true) returns void language plpgsql security definer set search_path to 'public' as $$
@@ -454,7 +457,7 @@ begin
   select * into m from public.wm_monde for update;
   if m.tick_le > now() - interval '4 minutes' and m.cloture_le > now() then return; end if;
   if not exists (select 1 from public.wm_rivaux_artistes) then                      -- premier passage : les rivaux signent et ont déjà sorti des titres
-    perform public.wm_rivaux_recruter(200);
+    for i in 1..4 loop perform public.wm_rivaux_recruter(200); end loop;                -- chaque passage donne au plus un artiste par label
     for i in 1..90 loop perform public.wm_rival_sortir(now() - random() * interval '80 hours'); end loop;
     for i in 1..5 loop perform public.wm_ligue_groupe_creer(m.saison, i, 1); end loop;
     for x in select user_id from public.wm_labels loop perform public.wm_ligue_inscrire(x.user_id); end loop;
@@ -466,8 +469,9 @@ begin
       delete from public.wm_rivaux_artistes where artist_id = (select artist_id from public.wm_rivaux_artistes order by random() limit 1) returning * into r;
       if found then perform public.wm_actu('transfert', (select nom from public.wm_profils where artist_id = r.artist_id) || ' quitte ' || (select nom from public.wm_rivaux where id = r.rival_id) || ' : contrat libre.', null, r.rival_id, r.artist_id); end if;
     end if;
-    if random() < v_h * 0.6 then perform public.wm_rivaux_recruter(1); end if;
+    if random() < v_h * 1.2 then perform public.wm_rivaux_recruter(1 + floor(v_h / 4)::int); end if;
   end if;
+  perform public.wm_coupe_tirer(m.saison, m.journee);
   delete from public.wm_rivaux_sorties where sortie_le < now() - interval '9 days';
   update public.wm_monde set tick_le = now();
   perform public.wm_encheres_cloturer(); perform public.wm_encheres_renouveler(); perform public.wm_rivaux_encherir(); perform public.wm_offres_expirer();
@@ -511,6 +515,8 @@ begin
     'saisons', coalesce((select jsonb_agg(jsonb_build_object('saison', l.saison, 'division', l.division, 'nom', public.wm_division_nom(l.division), 'rang', l.rang_final, 'points', l.points, 'total', l.total) order by l.saison desc) from public.wm_ligue l where l.user_id = v_uid and l.rang_final is not null), '[]'::jsonb),
     'champions', coalesce((select jsonb_agg(jsonb_build_object('saison', l.saison, 'division', l.division, 'nom', coalesce(b.nom, r.nom), 'points', l.points, 'total', l.total, 'rival', l.rival_id, 'couleur', r.couleur, 'logo', b.logo, 'moi', coalesce(l.user_id = v_uid, false)) order by l.saison desc, l.division) from public.wm_ligue l left join public.wm_labels b on b.user_id = l.user_id left join public.wm_rivaux r on r.id = l.rival_id where l.rang_final = 1 and l.groupe = 1 and l.saison >= (select saison - 4 from public.wm_monde)), '[]'::jsonb));
 end $$;
+-- La réputation d'un rival, sur la même échelle que la notoriété des joueurs (25 pour un garage, environ 600 pour une major).
+create or replace function public.wm_rival_notoriete(p_force numeric) returns integer language sql immutable set search_path to 'public' as $$ select greatest(8, round(620 * power(p_force / 100.0, 3)))::int $$;
 create or replace function public.wm_labels_liste() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
 declare v_uid uuid := public.wm_joueur();
 begin
@@ -520,7 +526,7 @@ begin
     from public.wm_labels l left join public.profiles p on p.id = l.user_id
     left join lateral (select pf.nom, a.photo_url photo from public.wm_contrats c join public.wm_profils pf on pf.artist_id = c.artist_id join public.artists a on a.id = c.artist_id where c.user_id = l.user_id and c.actif order by pf.niveau desc limit 1) v on true
     union all
-    select jsonb_build_object('nom', r.nom, 'joueur', null, 'rival', r.id, 'humain', false, 'moi', false, 'division', r.division, 'force', round(r.force), 'ville', r.ville, 'couleur', r.couleur, 'en_ligne', false,
+    select jsonb_build_object('nom', r.nom, 'joueur', null, 'rival', r.id, 'humain', false, 'moi', false, 'division', r.division, 'force', public.wm_rival_notoriete(r.force), 'ville', r.ville, 'couleur', r.couleur, 'en_ligne', false,
       'effectif', (select count(*) from public.wm_rivaux_artistes c where c.rival_id = r.id), 'vedette', v.nom, 'photo', v.photo, 'titres', r.titres)
     from public.wm_rivaux r left join lateral (select pf.nom, a.photo_url photo from public.wm_rivaux_artistes c join public.wm_profils pf on pf.artist_id = c.artist_id join public.artists a on a.id = c.artist_id where c.rival_id = r.id order by pf.niveau desc limit 1) v on true) q));
 end $$;
@@ -530,7 +536,7 @@ begin
   if p_rival is not null then
     select * into r from public.wm_rivaux where id = p_rival;
     if not found then raise exception 'Label introuvable.'; end if;
-    return jsonb_build_object('nom', r.nom, 'humain', false, 'moi', false, 'ville', r.ville, 'style', r.style, 'fonde', r.fonde, 'division', r.division, 'division_nom', public.wm_division_nom(r.division), 'couleur', r.couleur, 'titres', r.titres, 'force', round(r.force),
+    return jsonb_build_object('nom', r.nom, 'humain', false, 'moi', false, 'ville', r.ville, 'style', r.style, 'fonde', r.fonde, 'division', r.division, 'division_nom', public.wm_division_nom(r.division), 'couleur', r.couleur, 'titres', r.titres, 'force', public.wm_rival_notoriete(r.force),
       'artistes', coalesce((select jsonb_agg(jsonb_build_object('id', p.artist_id, 'nom', p.nom, 'photo', a.photo_url, 'style', p.style, 'niveau', p.niveau, 'fans', p.fans, 'valeur', p.valeur) order by p.niveau desc) from public.wm_rivaux_artistes x join public.wm_profils p on p.artist_id = x.artist_id join public.artists a on a.id = x.artist_id where x.rival_id = r.id), '[]'::jsonb),
       'sorties', coalesce((select jsonb_agg(jsonb_build_object('titre', s.titre, 'type', s.type, 'artiste', p.nom, 'qualite', s.qualite, 'streams', public.wm_streams(s.ventes_total), 'age_s', round(extract(epoch from (now() - s.sortie_le)))) order by s.sortie_le desc) from (select * from public.wm_rivaux_sorties where rival_id = r.id order by sortie_le desc limit 8) s join public.wm_profils p on p.artist_id = s.artist_id), '[]'::jsonb));
   end if;
@@ -912,12 +918,13 @@ end $$;
 -- 14. Défis du jour ────────────────────────────────────────────────────────────────────────────────
 create or replace function public.wm_defis_def() returns table(code text, titre text, mesure text, but integer, ecran text) language sql immutable set search_path to 'public' as $$
   values ('s1','Sors un projet','sorties',1,'Studio'),('s3','Sors trois projets','sorties',3,'Studio'),('q50','Sors un projet noté 50 ou plus','q50',1,'Studio'),('tend','Sors un projet sur un thème en vogue','tendance',1,'Studio'),('feat','Sors un projet avec un featuring','feat',1,'Studio'),
-         ('c1','Donne un concert','concerts',1,'Concerts'),('c3','Donne trois concerts','concerts',3,'Concerts'),('c7','Obtiens 7 ou plus à un concert','c7',1,'Concerts'),('d2','Règle deux dossiers','dossiers',2,'Messages'),('m1','Lance une mission de recrutement','missions',1,'Recrutement'),('sig','Signe ou prolonge un artiste','signatures',1,'Recrutement') $$;
+         ('c1','Donne un concert','concerts',1,'Concerts'),('c3','Donne trois concerts','concerts',3,'Concerts'),('c7','Obtiens 7 ou plus à un concert','c7',1,'Concerts'),('d2','Règle deux dossiers','dossiers',2,'Messages'),('b1','Gagne une battle','battles',1,'Compétition'),('b3','Dispute trois battles','battles_j',3,'Compétition'),('m1','Lance une mission de recrutement','missions',1,'Recrutement'),('sig','Signe ou prolonge un artiste','signatures',1,'Recrutement') $$;
 create or replace function public.wm_defis_mesure(p_uid uuid, p_m text, p_t timestamptz) returns integer language sql stable security definer set search_path to 'public' as $$
   select case p_m when 'sorties' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and sortie_le >= p_t) when 'q50' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and sortie_le >= p_t and qualite >= 50)
     when 'tendance' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and sortie_le >= p_t and tendance > 1) when 'feat' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and sortie_le >= p_t and feat_id is not null)
     when 'concerts' then (select count(*) from public.wm_concerts where user_id = p_uid and etat = 'fini' and fin_le >= p_t) when 'c7' then (select count(*) from public.wm_concerts where user_id = p_uid and etat = 'fini' and fin_le >= p_t and note >= 7)
     when 'dossiers' then (select count(*) from public.wm_dossiers where user_id = p_uid and clos_le >= p_t and choix is not null) when 'missions' then (select count(*) from public.wm_missions where user_id = p_uid and debut_le >= p_t)
+    when 'battles' then (select count(*) from public.wm_battles where a_user = p_uid and le >= p_t and gagne) when 'battles_j' then (select count(*) from public.wm_battles where a_user = p_uid and le >= p_t)
     when 'signatures' then (select count(*) from public.wm_finances where user_id = p_uid and cree_le >= p_t and (libelle like 'Prime de signature%' or libelle like 'Prime de prolongation%')) else 0 end::int $$;
 create or replace function public.wm_minuit() returns timestamptz language sql stable set search_path to 'public' as $$ select ((now() at time zone 'Europe/Paris')::date)::timestamp at time zone 'Europe/Paris' $$;
 create or replace function public.wm_defis_vue(p_uid uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
@@ -1084,9 +1091,12 @@ begin
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Moral bas : ' || c.nom, 'd', 'Prolonge son contrat avec un meilleur salaire.', 'ecran', 'Effectif', 'i', 'moral')); end loop;
     if exists (select 1 from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.entrainement is null and public.wm_plafond_points(p.niveau, least(99, p.potentiel + public.wm_inst(v_uid, 'formation')), ct.progres) > 0) then
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des artistes peuvent progresser', 'd', 'Choisis un entraînement dans leur fiche.', 'ecran', 'Effectif', 'i', 'entrainer')); end if;
+    if v_n >= 2 and exists (select 1 from public.wm_coupe_matchs k where k.saison = m.saison and k.joue_le is null and (k.a_user = v_uid or k.b_user = v_uid) and k.tour = m.journee - 7 + public.wm_coupe_tours(m.saison)) and not exists (select 1 from public.wm_compos where user_id = v_uid and maj_le > now() - interval '20 hours') then
+      v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Match de coupe ce soir', 'd', 'Vérifie ta composition avant 20 h.', 'ecran', 'Compétition/Coupe', 'i', 'coupe')); end if;
+    if v_n >= 2 and (select count(*) from public.wm_battles where a_user = v_uid and le >= public.wm_minuit()) < 3 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des battles t''attendent', 'd', 'Défie un label et fais grimper ta cote.', 'ecran', 'Compétition/Battles', 'i', 'battle')); end if;
     if v_n < public.wm_places(l.studio) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', (public.wm_places(l.studio) - v_n) || ' place(s) libre(s)', 'd', 'Agrandis ton effectif.', 'ecran', 'Recrutement', 'i', 'signer')); end if;
   end if;
-  if l.studio < 6 and l.argent >= public.wm_studio_cout(l.studio) * 1.5 then v_c := jsonb_build_array(jsonb_build_object('t', 'Tu peux déménager', 'd', 'De nouveaux locaux : plus de places, meilleure qualité.', 'ecran', 'Label', 'i', 'locaux')) || v_c; end if;
+  if v_n > 0 and l.studio < 6 and l.argent >= public.wm_studio_cout(l.studio) * 1.5 then v_c := jsonb_build_array(jsonb_build_object('t', 'Tu peux déménager', 'd', 'De nouveaux locaux : plus de places, meilleure qualité.', 'ecran', 'Label', 'i', 'locaux')) || v_c; end if;
   return jsonb_build_object('argent', l.argent, 'notoriete', l.notoriete, 'conseils', (select coalesce(jsonb_agg(e), '[]'::jsonb) from (select e from jsonb_array_elements(v_c) e limit 5) x),
     'saison', m.saison, 'journee', m.journee, 'cloture_s', greatest(0, round(extract(epoch from (m.cloture_le - now())))), 'division_nom', public.wm_division_nom(l.division), 'rang', v_rang,
     'ligue', (select jsonb_agg(jsonb_build_object('rang', x.rang, 'nom', coalesce(b.nom, r.nom), 'moi', coalesce(x.user_id = v_uid, false), 'points', x.points, 'jour', x.jour, 'couleur', r.couleur, 'rival', r.id, 'logo', b.logo) order by x.rang) from public.wm_ligue_vue(g.saison, g.division, g.groupe, now()) x left join public.wm_labels b on b.user_id = x.user_id left join public.wm_rivaux r on r.id = x.rival_id),
@@ -1106,6 +1116,222 @@ begin
   return jsonb_build_object('points', coalesce((select jsonb_agg(jsonb_build_object('s', round(extract(epoch from (now() - h.le))), 'argent', h.argent, 'notoriete', h.notoriete, 'gain', h.gain) order by h.id) from (select * from public.wm_historique where user_id = v_uid order by id desc limit 120) h), '[]'::jsonb),
     'categories', coalesce((select jsonb_agg(jsonb_build_object('categorie', c.categorie, 'recettes', c.r, 'depenses', c.d) order by c.r - c.d desc) from (select categorie, sum(greatest(montant, 0)) r, -sum(least(montant, 0)) d from public.wm_finances where user_id = v_uid and cree_le > now() - interval '7 days' group by categorie) c), '[]'::jsonb),
     'ventes_7j', (select jsonb_agg(public.wm_score_joueur(v_uid, now() - (i + 1) * interval '1 day', now() - i * interval '1 day') order by i desc) from generate_series(0, 6) i));
+end $$;
+
+-- 16 ter. Battles et Coupe La Wave : trois artistes, trois manches, une tactique ─────────────────────
+alter table public.wm_labels add column if not exists cote integer not null default 1000;
+create table if not exists public.wm_compos (
+  user_id uuid primary key references auth.users(id) on delete cascade, artistes uuid[] not null default '{}', approche text not null default 'technique' check (approche in ('attaque', 'technique', 'public')), maj_le timestamptz not null default now()
+);
+create table if not exists public.wm_coupe_matchs (
+  id bigint generated always as identity primary key, saison integer not null, tour smallint not null, place integer not null,
+  a_user uuid references auth.users(id) on delete set null, a_rival integer references public.wm_rivaux(id) on delete cascade, b_user uuid references auth.users(id) on delete set null, b_rival integer references public.wm_rivaux(id) on delete cascade,
+  resultat jsonb, vainqueur text check (vainqueur in ('a', 'b')), joue_le timestamptz, unique (saison, tour, place)
+);
+create table if not exists public.wm_battles (
+  id bigint generated always as identity primary key, a_user uuid not null references auth.users(id) on delete cascade, b_user uuid references auth.users(id) on delete cascade, b_rival integer references public.wm_rivaux(id) on delete cascade,
+  resultat jsonb not null, gagne boolean not null, delta integer not null, gain bigint not null default 0, le timestamptz not null default now()
+);
+create index if not exists wm_battles_a on public.wm_battles(a_user, le desc);
+create index if not exists wm_battles_b on public.wm_battles(b_user, le desc) where b_user is not null;
+do $$ declare t text; begin
+  foreach t in array array['wm_compos', 'wm_coupe_matchs', 'wm_battles'] loop
+    execute format('alter table public.%I enable row level security', t); execute format('revoke all on public.%I from anon, authenticated', t);
+  end loop;
+end $$;
+
+-- La valeur d'un artiste (0 à 100) dans chacune des trois manches : micro, plume, scène.
+create or replace function public.wm_manche_val(t jsonb, p_m integer) returns numeric language sql immutable set search_path to 'public' as $$
+  select 5.0 / 8 * case p_m when 1 then 3 * (t ->> 'flow')::int + 2 * (t ->> 'melodie')::int + 2 * (t ->> 'rythme')::int + (t ->> 'regularite')::int
+    when 2 then 3 * (t ->> 'ecriture')::int + 2 * (t ->> 'creativite')::int + 2 * (t ->> 'sang_froid')::int + (t ->> 'determination')::int
+    else 3 * (t ->> 'presence')::int + 2 * (t ->> 'charisme')::int + 2 * (t ->> 'energie')::int + (t ->> 'communication')::int end $$;
+-- L'effectif d'un label prêt pour une battle : les trois valeurs de chacun, forme, moral et hype compris.
+create or replace function public.wm_battle_effectif(p_uid uuid, p_rival integer) returns table(artist_id uuid, nom text, photo text, forme integer, v numeric[]) language sql stable security definer set search_path to 'public' as $$
+  select x.artist_id, x.nom, x.photo, x.forme::int, array[round(public.wm_manche_val(x.t, 1) * x.k + x.h, 1), round(public.wm_manche_val(x.t, 2) * x.k + x.h, 1), round(public.wm_manche_val(x.t, 3) * x.k + x.h, 1)]
+  from (select c.artist_id, p.nom, a.photo_url photo, c.forme, public.wm_attrs_effectifs(p.attrs, c.progres) t, (0.8 + 0.2 * c.forme / 100.0) * (0.95 + 0.1 * c.moral / 100.0) k, c.hype * 0.05 h
+        from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id join public.artists a on a.id = c.artist_id where p_uid is not null and c.user_id = p_uid and c.actif
+        union all
+        select r.artist_id, p.nom, a.photo_url, 78, p.attrs, 0.975, 2 from public.wm_rivaux_artistes r join public.wm_profils p on p.artist_id = r.artist_id join public.artists a on a.id = r.artist_id where p_uid is null and r.rival_id = p_rival) x $$;
+-- L'équipe alignée : la composition choisie si elle tient encore, sinon la meilleure répartition possible.
+create or replace function public.wm_equipe(p_uid uuid, p_rival integer, p_cle text) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare l record; c record; e record; v_pris uuid[] := '{}'; v_l jsonb := '[]'; i integer; v_id uuid; v_base numeric := 20;
+begin
+  if p_uid is not null then
+    select nom, division, logo, null::text couleur, public.wm_staff_niv(p_uid, 'coach') coach into l from public.wm_labels where user_id = p_uid;
+    select * into c from public.wm_compos where user_id = p_uid;
+  else
+    select nom, division, null::jsonb logo, couleur, 0 coach, force into l from public.wm_rivaux where id = p_rival; v_base := l.force * 0.6;
+    select '{}'::uuid[] artistes, (array['attaque', 'technique', 'public'])[1 + floor(public.wm_alea(p_cle || p_rival) * 3)::int] approche into c;
+  end if;
+  for i in 1..3 loop
+    v_id := null;
+    if c.artistes is not null and array_length(c.artistes, 1) >= i then select x.artist_id into v_id from public.wm_battle_effectif(p_uid, p_rival) x where x.artist_id = c.artistes[i] and not x.artist_id = any (v_pris); end if;
+    -- sans consigne : celui qui apporte le plus à cette manche par rapport à ses deux autres
+    if v_id is null then select x.artist_id into v_id from public.wm_battle_effectif(p_uid, p_rival) x where not x.artist_id = any (v_pris) and not (x.artist_id = any (coalesce(c.artistes[i + 1:3], '{}'))) order by x.v[i] * 1.6 - (x.v[1] + x.v[2] + x.v[3]) / 5 desc, x.artist_id limit 1; end if;
+    if v_id is null then v_l := v_l || jsonb_build_array(jsonb_build_object('nom', 'Jeune talent', 'v', round(v_base), 'forme', 100));
+    else
+      select * into e from public.wm_battle_effectif(p_uid, p_rival) x where x.artist_id = v_id; v_pris := v_pris || v_id;
+      v_l := v_l || jsonb_build_array(jsonb_build_object('id', e.artist_id, 'nom', e.nom, 'photo', e.photo, 'v', round(e.v[i]), 'forme', e.forme));
+    end if;
+  end loop;
+  return jsonb_build_object('joueur', p_uid, 'rival', p_rival, 'nom', l.nom, 'logo', l.logo, 'couleur', l.couleur, 'division', l.division, 'coach', l.coach, 'approche', coalesce(c.approche, 'technique'), 'artistes', v_l);
+end $$;
+create or replace function public.wm_manche_nom(p_m integer) returns text language sql immutable set search_path to 'public' as $$ select (array['Au micro', 'À la plume', 'Sur scène'])[p_m] $$;
+create or replace function public.wm_affronter(a jsonb, b jsonb, p_cle text) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare i integer; v_a numeric; v_b numeric; v_ma integer := 0; v_mb integer := 0; v_ta numeric := 0; v_tb numeric := 0; v_l jsonb := '[]'; v_x text; v_y text; v_d numeric; v_bat jsonb := '{"attaque":"technique","technique":"public","public":"attaque"}'; v_n text; v_ga boolean; v_txt text;
+begin
+  v_x := a ->> 'approche'; v_y := b ->> 'approche';
+  for i in 0..2 loop
+    v_a := (a -> 'artistes' -> i ->> 'v')::numeric + 1.2 * (a ->> 'coach')::int + case when v_bat ->> v_x = v_y then 5 else 0 end + 4 * greatest(0, (a ->> 'division')::int - (b ->> 'division')::int) + (public.wm_alea(p_cle || 'a' || i) - 0.5) * 16;
+    v_b := (b -> 'artistes' -> i ->> 'v')::numeric + 1.2 * (b ->> 'coach')::int + case when v_bat ->> v_y = v_x then 5 else 0 end + 4 * greatest(0, (b ->> 'division')::int - (a ->> 'division')::int) + (public.wm_alea(p_cle || 'b' || i) - 0.5) * 16;
+    v_a := round(greatest(1, least(100, v_a)), 1); v_b := round(greatest(1, least(100, v_b)), 1); if v_a = v_b then v_a := v_a + 0.1; end if;
+    v_ga := v_a > v_b; v_d := abs(v_a - v_b); v_n := case when v_ga then a else b end -> 'artistes' -> i ->> 'nom'; if v_ga then v_ma := v_ma + 1; else v_mb := v_mb + 1; end if; v_ta := v_ta + v_a; v_tb := v_tb + v_b;
+    v_txt := case when v_d > 18 then (array[v_n || ' domine la manche de bout en bout.', v_n || ' met tout le monde d''accord.', 'Démonstration de ' || v_n || ', le jury est debout.'])[1 + floor(public.wm_alea(p_cle || 't' || i) * 3)::int]
+      when v_d > 7 then (array[v_n || ' prend l''avantage avec métier.', 'Le public choisit ' || v_n || ', sans trop hésiter.', v_n || ' trouve le bon ton et l''emporte.'])[1 + floor(public.wm_alea(p_cle || 't' || i) * 3)::int]
+      else (array['Manche serrée : ' || v_n || ' passe d''un souffle.', 'Le jury se partage, puis penche pour ' || v_n || '.', 'Au coude à coude jusqu''au bout, ' || v_n || ' l''emporte.'])[1 + floor(public.wm_alea(p_cle || 't' || i) * 3)::int] end;
+    v_l := v_l || jsonb_build_array(jsonb_build_object('nom', public.wm_manche_nom(i + 1), 'a', a -> 'artistes' -> i, 'b', b -> 'artistes' -> i, 'sa', v_a, 'sb', v_b, 'gagne', v_ga, 'texte', v_txt));
+  end loop;
+  return jsonb_build_object('a', a - 'artistes', 'b', b - 'artistes', 'manches', v_l, 'ma', v_ma, 'mb', v_mb, 'gagne', v_ma > v_mb,
+    'tactique', case when v_bat ->> v_x = v_y then 'a' when v_bat ->> v_y = v_x then 'b' else '' end);
+end $$;
+
+-- ---------- La coupe ----------
+create or replace function public.wm_coupe_tours(p_saison integer) returns integer language sql stable security definer set search_path to 'public' as $$ select coalesce(round(log(2, 2 * count(*)))::int, 0) from public.wm_coupe_matchs where saison = p_saison and tour = 1 having count(*) > 0 $$;
+create or replace function public.wm_tour_nom(p_reste integer) returns text language sql immutable set search_path to 'public' as $$ select (array['Finale', 'Demi-finales', 'Quarts de finale', 'Huitièmes de finale', 'Seizièmes de finale', 'Trente-deuxièmes', 'Premier tour'])[least(7, p_reste + 1)] $$;
+create or replace function public.wm_coupe_tirer(p_saison integer, p_journee integer) returns void language plpgsql security definer set search_path to 'public' as $$
+declare v_h integer; v_t integer := 32; v_tours integer := 5;
+begin
+  if exists (select 1 from public.wm_coupe_matchs where saison = p_saison) then return; end if;
+  select count(*) into v_h from public.wm_labels where vu_le > now() - interval '10 days';
+  while v_t < 2 * v_h and v_tours < 7 loop v_t := v_t * 2; v_tours := v_tours + 1; end loop;
+  if p_journee > 8 - v_tours then return; end if;                                   -- trop tard pour cette saison
+  with i as (select user_id u, null::integer r from (select user_id from public.wm_labels where vu_le > now() - interval '10 days' order by vu_le desc limit v_t) z
+             union all select null, id from (select id from public.wm_rivaux order by random() limit greatest(0, v_t - v_h)) z),
+       n as (select u, r, row_number() over (order by random()) - 1 k from i)
+  insert into public.wm_coupe_matchs (saison, tour, place, a_user, a_rival, b_user, b_rival)
+  select p_saison, 1, g, x.u, x.r, y.u, y.r from generate_series(0, v_t / 2 - 1) g left join n x on x.k = g left join n y on y.k = g + v_t / 2;
+end $$;
+-- Un nouveau joueur prend la place d'un label rival tant que le premier tour n'est pas joué.
+create or replace function public.wm_coupe_inscrire(p_uid uuid) returns void language plpgsql security definer set search_path to 'public' as $$
+declare v_s integer; m record;
+begin
+  select saison into v_s from public.wm_monde;
+  if exists (select 1 from public.wm_coupe_matchs where saison = v_s and tour = 1 and (a_user = p_uid or b_user = p_uid)) then return; end if;
+  select * into m from public.wm_coupe_matchs where saison = v_s and tour = 1 and joue_le is null and (a_rival is not null or b_rival is not null) order by (a_user is not null or b_user is not null), random() limit 1 for update;
+  if not found then return; end if;
+  if m.b_rival is not null then update public.wm_coupe_matchs set b_user = p_uid, b_rival = null where id = m.id; else update public.wm_coupe_matchs set a_user = p_uid, a_rival = null where id = m.id; end if;
+end $$;
+create or replace function public.wm_coupe_jouer(p_saison integer, p_journee integer) returns void language plpgsql security definer set search_path to 'public' as $$
+declare v_tours integer := public.wm_coupe_tours(p_saison); v_tour integer; m record; r jsonb; v_g boolean; v_nom text; s record; v_div integer; v_prime bigint; v_adv text;
+begin
+  v_tour := p_journee - (8 - v_tours) + 1;
+  if v_tours is null or v_tours = 0 or v_tour < 1 or v_tour > v_tours then return; end if;
+  v_nom := public.wm_tour_nom(v_tours - v_tour);
+  for m in select * from public.wm_coupe_matchs where saison = p_saison and tour = v_tour and joue_le is null order by place for update loop
+    if (m.a_user is null and m.a_rival is null) or (m.b_user is null and m.b_rival is null) then r := null; v_g := not (m.a_user is null and m.a_rival is null);
+    else r := public.wm_affronter(public.wm_equipe(m.a_user, m.a_rival, 'c' || m.id), public.wm_equipe(m.b_user, m.b_rival, 'c' || m.id), 'c' || p_saison || '-' || m.id); v_g := (r ->> 'gagne')::boolean; end if;
+    update public.wm_coupe_matchs set resultat = r, vainqueur = case when v_g then 'a' else 'b' end, joue_le = now() where id = m.id;
+    if r is null then continue; end if;
+    for s in select * from (values (m.a_user, v_g, 'b'), (m.b_user, not v_g, 'a')) z(u, gagne, autre) where u is not null loop
+      select division into v_div from public.wm_labels where user_id = s.u; v_adv := r -> s.autre ->> 'nom';
+      if s.gagne then
+        v_prime := case when v_tour = v_tours then public.wm_recompense(v_div, 1) * 3 / 2 else public.wm_recompense(v_div, 1) * v_tour * 3 / 20 end;
+        perform public.wm_payer(s.u, 'championnat', 'Coupe La Wave : ' || lower(v_nom), v_prime);
+        update public.wm_labels set notoriete = notoriete + case when v_tour = v_tours then 10 else 1 end where user_id = s.u;
+        if v_tour = v_tours then perform public.wm_trophee(s.u, 'champion', 'Coupe La Wave', 'Vainqueur, saison ' || p_saison, p_saison); end if;
+      end if;
+      perform public.wm_message_ajouter(s.u, 'Coupe La Wave', case when s.gagne and v_tour = v_tours then 'La coupe est à toi !' when s.gagne then 'Qualification !' else 'Fin du parcours en coupe' end,
+        v_nom || ' contre ' || v_adv || ' : ' || greatest((r ->> 'ma')::int, (r ->> 'mb')::int) || ' manches à ' || least((r ->> 'ma')::int, (r ->> 'mb')::int) || case when s.gagne then '. Prime : ' || v_prime || ' €.' || case when v_tour < v_tours then ' Prochain tour demain à 20 h : prépare ta composition.' else '' end else '. ' || v_adv || ' passe au tour suivant. Rendez-vous la saison prochaine.' end);
+    end loop;
+    if v_tour >= v_tours - 1 or m.a_user is not null or m.b_user is not null then
+      perform public.wm_actu(case when v_tour = v_tours then 'champion' else 'championnat' end, (r -> case when v_g then 'a' else 'b' end ->> 'nom') || case when v_tour = v_tours then ' remporte la Coupe La Wave face à ' else ' élimine ' end || (r -> case when v_g then 'b' else 'a' end ->> 'nom') || case when v_tour = v_tours then ' !' else ' en coupe (' || lower(v_nom) || ').' end,
+        case when v_g then m.a_user else m.b_user end, case when v_g then m.a_rival else m.b_rival end);
+    end if;
+  end loop;
+  if v_tour < v_tours then
+    insert into public.wm_coupe_matchs (saison, tour, place, a_user, a_rival, b_user, b_rival)
+    select p_saison, v_tour + 1, x.place / 2, case x.vainqueur when 'a' then x.a_user else x.b_user end, case x.vainqueur when 'a' then x.a_rival else x.b_rival end, case y.vainqueur when 'a' then y.a_user else y.b_user end, case y.vainqueur when 'a' then y.a_rival else y.b_rival end
+    from public.wm_coupe_matchs x join public.wm_coupe_matchs y on y.saison = x.saison and y.tour = x.tour and y.place = x.place + 1 where x.saison = p_saison and x.tour = v_tour and x.place % 2 = 0 on conflict do nothing;
+  end if;
+end $$;
+create or replace function public.wm_cote_label(p_uid uuid, p_rival integer) returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select case when p_uid is null and p_rival is null then null else (select jsonb_build_object('joueur', p_uid, 'rival', p_rival, 'nom', coalesce(l.nom, r.nom), 'logo', l.logo, 'couleur', r.couleur, 'division', coalesce(l.division, r.division), 'cote', coalesce(l.cote, 700 + round(r.force * 11)::int), 'directeur', p.pseudo)
+    from (select 1) u left join public.wm_labels l on l.user_id = p_uid left join public.profiles p on p.id = p_uid left join public.wm_rivaux r on r.id = p_rival) end $$;
+create or replace function public.wm_compo_vue(p_uid uuid) returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select jsonb_build_object('equipe', public.wm_equipe(p_uid, null, ''), 'effectif', coalesce((select jsonb_agg(jsonb_build_object('id', e.artist_id, 'nom', e.nom, 'photo', e.photo, 'forme', e.forme, 'v', array[round(e.v[1]), round(e.v[2]), round(e.v[3])]) order by e.v[1] + e.v[2] + e.v[3] desc) from public.wm_battle_effectif(p_uid, null) e), '[]'::jsonb)) $$;
+create or replace function public.wm_coupe() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record; v_t integer; v_ec integer; k record;
+begin
+  select * into m from public.wm_monde; v_t := coalesce(public.wm_coupe_tours(m.saison), 0);
+  if v_t = 0 then return jsonb_build_object('saison', m.saison, 'tours', 0, 'compo', public.wm_compo_vue(v_uid)); end if;
+  v_ec := m.journee - (8 - v_t) + 1;
+  select * into k from public.wm_coupe_matchs where saison = m.saison and (a_user = v_uid or b_user = v_uid) order by tour desc limit 1;
+  return jsonb_build_object('saison', m.saison, 'tours', v_t, 'tour', greatest(1, v_ec), 'nom', public.wm_tour_nom(v_t - greatest(1, v_ec)), 'joue_s', greatest(0, round(extract(epoch from (m.cloture_le - now())))) + greatest(0, 1 - v_ec) * 86400, 'compo', public.wm_compo_vue(v_uid),
+    'prime', (select public.wm_recompense(division, 1) * 3 / 2 from public.wm_labels where user_id = v_uid),
+    'mon_tour', k.tour, 'elimine', coalesce(k.joue_le is not null and (k.vainqueur = 'a') <> (k.a_user is not distinct from v_uid), false),
+    'adversaire', case when k.joue_le is null then case when k.a_user = v_uid then public.wm_cote_label(k.b_user, k.b_rival) else public.wm_cote_label(k.a_user, k.a_rival) end end,
+    'adversaire_equipe', case when k.id is not null and k.joue_le is null then (case when k.a_user = v_uid then public.wm_equipe(k.b_user, k.b_rival, 'x') else public.wm_equipe(k.a_user, k.a_rival, 'x') end) -> 'artistes' end,
+    'matchs', (select jsonb_agg(jsonb_build_object('id', c.id, 'tour', c.tour, 'place', c.place, 'a', public.wm_cote_label(c.a_user, c.a_rival), 'b', public.wm_cote_label(c.b_user, c.b_rival), 'ma', (c.resultat ->> 'ma')::int, 'mb', (c.resultat ->> 'mb')::int, 'joue', c.joue_le is not null, 'gagne', c.vainqueur = 'a', 'moi', coalesce(c.a_user = v_uid or c.b_user = v_uid, false)) order by c.tour, c.place)
+      from public.wm_coupe_matchs c where c.saison = m.saison and (c.tour > v_t - 4 or c.a_user = v_uid or c.b_user = v_uid)),
+    'vainqueurs', coalesce((select jsonb_agg(jsonb_build_object('saison', c.saison, 'label', case c.vainqueur when 'a' then public.wm_cote_label(c.a_user, c.a_rival) else public.wm_cote_label(c.b_user, c.b_rival) end) order by c.saison desc) from public.wm_coupe_matchs c where c.saison < m.saison and c.saison > m.saison - 8 and c.joue_le is not null and c.tour = public.wm_coupe_tours(c.saison)), '[]'::jsonb));
+end $$;
+create or replace function public.wm_coupe_match(p_id bigint) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); r jsonb;
+begin
+  select resultat into r from public.wm_coupe_matchs where id = p_id and joue_le is not null;
+  if r is null then raise exception 'Ce match n''a pas encore été joué.'; end if;
+  return r;
+end $$;
+create or replace function public.wm_compo_enregistrer(p_artistes uuid[], p_approche text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur();
+begin
+  if p_approche is null or p_approche not in ('attaque', 'technique', 'public') then raise exception 'Tactique inconnue.'; end if;
+  if coalesce(array_length(p_artistes, 1), 0) > 3 then raise exception 'Trois artistes au plus.'; end if;
+  if exists (select 1 from unnest(p_artistes) x where x is not null group by x having count(*) > 1) then raise exception 'Un artiste ne peut jouer qu''une manche.'; end if;
+  if exists (select 1 from unnest(p_artistes) x where x is not null and not exists (select 1 from public.wm_contrats where user_id = v_uid and artist_id = x and actif)) then raise exception 'Cet artiste n''est pas dans ton label.'; end if;
+  insert into public.wm_compos (user_id, artistes, approche) values (v_uid, coalesce(p_artistes, '{}'), p_approche) on conflict (user_id) do update set artistes = excluded.artistes, approche = excluded.approche, maj_le = now();
+  return public.wm_compo_vue(v_uid);
+end $$;
+
+-- ---------- Les battles : huit par jour, contre un joueur ou un label rival ----------
+create or replace function public.wm_battles() returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); l record; v_n integer;
+begin
+  select * into l from public.wm_labels where user_id = v_uid; select count(*) into v_n from public.wm_battles where a_user = v_uid and le >= public.wm_minuit();
+  return jsonb_build_object('cote', l.cote, 'reste', greatest(0, 8 - v_n), 'max', 8, 'recharge_s', round(extract(epoch from (public.wm_minuit() + interval '1 day' - now()))), 'compo', public.wm_compo_vue(v_uid),
+    'rang', (select count(*) + 1 from public.wm_labels where cote > l.cote) + (select count(*) from public.wm_rivaux where 700 + round(force * 11) > l.cote),
+    'adversaires', coalesce((select jsonb_agg(public.wm_cote_label(x.u, x.r) || jsonb_build_object('gain', x.g) order by x.c desc) from (
+        select z.*, greatest(2, round(32 * (1 - 1 / (1 + power(10::numeric, (z.c - l.cote) / 400.0)))))::int g, row_number() over (partition by z.u is not null order by abs(z.c - l.cote), z.r) n
+        from (select user_id u, null::int r, cote c from public.wm_labels t where user_id <> v_uid and vu_le > now() - interval '14 days' and exists (select 1 from public.wm_contrats k where k.user_id = t.user_id and k.actif) union all select null, id, 700 + round(force * 11)::int from public.wm_rivaux) z
+        where not exists (select 1 from public.wm_battles b where b.a_user = v_uid and b.le > now() - interval '3 hours' and (b.b_user = z.u or b.b_rival = z.r))) x where x.n <= case when x.u is null then 5 else 3 end), '[]'::jsonb),
+    'recents', coalesce((select jsonb_agg(jsonb_build_object('adversaire', case when b.a_user = v_uid then public.wm_cote_label(b.b_user, b.b_rival) else public.wm_cote_label(b.a_user, null) end, 'gagne', b.gagne = (b.a_user = v_uid), 'delta', case when b.a_user = v_uid then b.delta else -b.delta end, 'defense', b.a_user <> v_uid, 'il_y_a_s', round(extract(epoch from (now() - b.le)))) order by b.id desc)
+        from (select * from public.wm_battles where a_user = v_uid or b_user = v_uid order by id desc limit 8) b), '[]'::jsonb));
+end $$;
+create or replace function public.wm_battle_lancer(p_joueur uuid default null, p_rival integer default null) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); l record; a record; r jsonb; v_c integer; v_g boolean; v_d integer; v_p numeric; v_gain bigint := 0; v_id bigint; v_e jsonb;
+begin
+  perform public.wm_regler(v_uid);
+  if (p_joueur is null) = (p_rival is null) or p_joueur = v_uid then raise exception 'Adversaire invalide.'; end if;
+  perform 1 from public.wm_labels where user_id in (v_uid, p_joueur) order by user_id for update;                                     -- toujours dans le même ordre : pas de blocage croisé
+  select * into l from public.wm_labels where user_id = v_uid;
+  if (select count(*) from public.wm_battles where a_user = v_uid and le >= public.wm_minuit()) >= 8 then raise exception 'Tes huit battles du jour sont jouées. Rendez-vous demain.'; end if;
+  if (select count(*) from public.wm_contrats where user_id = v_uid and actif) < 1 then raise exception 'Il te faut au moins un artiste.'; end if;
+  if exists (select 1 from public.wm_battles where a_user = v_uid and le > now() - interval '3 hours' and (b_user = p_joueur or b_rival = p_rival)) then raise exception 'Tu viens d''affronter ce label : attends un peu.'; end if;
+  if p_joueur is not null then select cote into v_c from public.wm_labels where user_id = p_joueur; else select 700 + round(force * 11)::int into v_c from public.wm_rivaux where id = p_rival; end if;
+  if v_c is null then raise exception 'Label introuvable.'; end if;
+  v_id := nextval(pg_get_serial_sequence('public.wm_battles', 'id')); v_e := public.wm_equipe(v_uid, null, '');
+  r := public.wm_affronter(v_e, public.wm_equipe(p_joueur, p_rival, 'b' || v_id), 'b' || v_id || gen_random_uuid()); v_g := (r ->> 'gagne')::boolean;
+  v_p := 1 / (1 + power(10::numeric, (v_c - l.cote) / 400.0)); v_d := round(32 * ((case when v_g then 1 else 0 end) - v_p)); if v_g then v_d := greatest(2, v_d); else v_d := least(-2, v_d); end if;
+  update public.wm_labels set cote = greatest(100, cote + v_d) where user_id = v_uid;
+  if p_joueur is not null then
+    update public.wm_labels set cote = greatest(100, cote - v_d / 2) where user_id = p_joueur;
+    perform public.wm_message_ajouter(p_joueur, l.nom, case when v_g then 'Battle perdue à domicile' else 'Battle gagnée à domicile' end, l.nom || ' a défié ton label : ' || case when v_g then 'victoire de ' || l.nom else 'ta composition tient bon' end || ', ' || greatest((r ->> 'ma')::int, (r ->> 'mb')::int) || ' manches à ' || least((r ->> 'ma')::int, (r ->> 'mb')::int) || '. Cote ' || case when v_g then '' else '+' end || (-v_d / 2) || '.');
+  end if;
+  if v_g then v_gain := greatest(300, public.wm_recompense(l.division, 1) / 25); perform public.wm_payer(v_uid, 'championnat', 'Battle gagnée contre ' || (r -> 'b' ->> 'nom'), v_gain); end if;
+  update public.wm_contrats c set forme = greatest(10, c.forme - 5), hype = least(100, c.hype + case when v_g then 1.5 else 0 end) where c.user_id = v_uid and c.actif and c.artist_id in (select (x ->> 'id')::uuid from jsonb_array_elements(v_e -> 'artistes') x);
+  insert into public.wm_battles (id, a_user, b_user, b_rival, resultat, gagne, delta, gain) overriding system value values (v_id, v_uid, p_joueur, p_rival, r, v_g, v_d, v_gain);
+  delete from public.wm_battles where a_user = v_uid and le < now() - interval '20 days';
+  return r || jsonb_build_object('delta', v_d, 'gain', v_gain, 'cote', (select cote from public.wm_labels where user_id = v_uid));
 end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
@@ -2415,10 +2641,10 @@ end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
 do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
-  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label'];
+  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer'];
   v_nouvelles text[] := array['wm_notoriete_gagner','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
-  'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue'];
+  'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
+  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
