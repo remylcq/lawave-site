@@ -445,6 +445,7 @@ begin
       end if;
     end loop;
   end loop;
+  perform public.wm_partenaires_clore(m.saison, m.cloture_le);
   -- Les rivaux évoluent d'une saison à l'autre, puis se répartissent de nouveau selon leur force.
   update public.wm_rivaux set force = greatest(12, least(100, force + (random() - 0.5) * 7));
   update public.wm_rivaux r set division = d.d from (select id, 1 + ((row_number() over (order by force desc, id) - 1) / 10)::int d from public.wm_rivaux) d where d.id = r.id;
@@ -1103,6 +1104,7 @@ begin
     if v_n >= 2 and exists (select 1 from public.wm_coupe_matchs k where k.saison = m.saison and k.joue_le is null and (k.a_user = v_uid or k.b_user = v_uid) and k.tour = m.journee - 7 + public.wm_coupe_tours(m.saison)) and not exists (select 1 from public.wm_compos where user_id = v_uid and maj_le > now() - interval '20 hours') then
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Match de coupe ce soir', 'd', 'Vérifie ta composition avant 20 h.', 'ecran', 'Compétition/Coupe', 'i', 'coupe')); end if;
     if v_n >= 2 and (select count(*) from public.wm_battles where a_user = v_uid and le >= public.wm_minuit()) < 3 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des battles t''attendent', 'd', 'Défie un label et fais grimper ta cote.', 'ecran', 'Compétition/Battles', 'i', 'battle')); end if;
+    if not exists (select 1 from public.wm_partenaires p join public.wm_monde w on w.saison = p.saison where p.user_id = v_uid) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Des marques veulent te soutenir', 'd', 'Choisis ton partenaire de la saison.', 'ecran', 'Finances/Partenaires', 'i', 'partenaire')); end if;
     if exists (select 1 from public.wm_collectifs_membres q cross join public.wm_monde w where q.user_id = v_uid and public.wm_collectif_apport(v_uid, greatest(w.debut_le, q.rejoint_le), now()) >= 10
         and exists (select 1 from generate_series(1, 5) p where public.wm_collectif_total(q.collectif_id) >= public.wm_collectif_but(p) and not exists (select 1 from public.wm_collectifs_paliers z where z.user_id = v_uid and z.saison = w.saison and z.palier = p))) then
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Un palier du collectif à prendre', 'd', 'Vous l''avez atteint ensemble.', 'ecran', 'Collectif', 'i', 'collectif'));
@@ -1641,6 +1643,70 @@ begin
       if v_somme > 0 then perform public.wm_payer(m.user_id, 'defis', 'Collectif : paliers de la saison ' || p_saison, v_somme); end if;
       perform public.wm_message_ajouter(m.user_id, 'Ton collectif', c.nom || ' finit ' || v_rang || case when v_rang = 1 then 'er' else 'e' end || ' de la saison', c.pts || ' points à vous tous, dont ' || m.apport || ' de toi.' || case when v_nb > 0 then ' ' || v_nb || case when v_nb > 1 then ' paliers t''ont été versés : ' else ' palier t''a été versé : ' end || v_somme || ' €.' else '' end || ' Les compteurs repartent à zéro.');
     end loop;
+  end loop;
+end $$;
+
+-- 16 octies. Les partenaires : une marque par saison, avec ses conditions. Du sûr, ou un pari sur ce qu'on fait le mieux ─────
+create table if not exists public.wm_partenaires (
+  user_id uuid not null references auth.users(id) on delete cascade, saison integer not null, code text not null, base bigint not null, signature bigint not null,
+  signe_le timestamptz not null default now(), verse bigint not null default 0, clos boolean not null default false, primary key (user_id, saison)
+);
+alter table public.wm_partenaires enable row level security;
+revoke all on public.wm_partenaires from anon, authenticated;
+-- cle et fois : multiples de la base (qui suit le niveau des locaux) ; maxi : nombre de fois payées
+create or replace function public.wm_partenaires_def() returns table(code text, marque text, metier text, couleur text, condition text, cle numeric, fois numeric, maxi integer) language sql immutable set search_path to 'public' as $$
+  values ('sur', 'Assurances Belvédère', 'Assurance', '7A8CA8', 'Aucune condition : tout est versé à la signature.', 11, 0, 0),
+         ('podium', 'Banque Horizon', 'Banque', '3F7DE0', 'Prime si tu finis la saison sur le podium.', 3, 24, 1),
+         ('scene', 'Volt Zéro', 'Boisson', '35B36B', 'Prime par concert noté 6 ou plus.', 2, 1, 22),
+         ('tubes', 'Casques Boréal', 'Audio', '9A6BE0', 'Prime par titre entré dans le Top 50.', 2, 5, 5),
+         ('studio', 'Micros Sillage', 'Matériel de studio', 'E08A3C', 'Prime par sortie notée 70 ou plus.', 2, 1.5, 15),
+         ('battle', 'Rafale Sneakers', 'Mode', 'E0506B', 'Prime par battle gagnée.', 2, 0.9, 25) $$;
+create or replace function public.wm_partenaire_compte(p_uid uuid, p_code text, p_t0 timestamptz, p_t1 timestamptz, p_saison integer) returns integer language sql stable security definer set search_path to 'public' as $$
+  select case p_code
+    when 'podium' then (select count(*) from public.wm_ligue where user_id = p_uid and saison = p_saison and points > 0 and (rang_final <= 3 or rang_final is null and public.wm_mon_rang(p_uid) <= 3))
+    when 'scene' then (select count(*) from public.wm_concerts where user_id = p_uid and etat = 'fini' and note >= 6 and fin_le > p_t0 and fin_le <= p_t1)
+    when 'tubes' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and meilleur_rang <= 50 and sortie_le > p_t0 and sortie_le <= p_t1)
+    when 'studio' then (select count(*) from public.wm_projets where user_id = p_uid and etat = 'sorti' and qualite >= 70 and sortie_le > p_t0 and sortie_le <= p_t1)
+    when 'battle' then (select count(*) from public.wm_battles where a_user = p_uid and gagne and le > p_t0 and le <= p_t1) else 0 end::int $$;
+create or replace function public.wm_partenaires_vue(p_uid uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare w record; p record; d record; v_s integer; v_b bigint; v_part numeric; v_n integer;
+begin
+  select * into w from public.wm_monde; select studio into v_s from public.wm_labels where user_id = p_uid; v_b := 1500::bigint * v_s * v_s * v_s; v_part := (8 - w.journee) / 7.0;
+  select * into p from public.wm_partenaires where user_id = p_uid and saison = w.saison;
+  if found then
+    select * into d from public.wm_partenaires_def() q where q.code = p.code; v_n := least(d.maxi, public.wm_partenaire_compte(p_uid, p.code, p.signe_le, now(), w.saison));
+    return jsonb_build_object('signe', true, 'saison', w.saison, 'fin_s', greatest(0, round(extract(epoch from (w.cloture_le + (7 - w.journee) * interval '1 day' - now())))),
+      'actuel', jsonb_build_object('code', d.code, 'marque', d.marque, 'metier', d.metier, 'couleur', d.couleur, 'condition', d.condition, 'signature', p.signature, 'prime', round(p.base * d.fois), 'maxi', d.maxi, 'valeur', v_n, 'gagne', round(p.base * d.fois) * v_n),
+      'passes', public.wm_partenaires_passes(p_uid));
+  end if;
+  return jsonb_build_object('signe', false, 'saison', w.saison, 'fin_s', greatest(0, round(extract(epoch from (w.cloture_le + (7 - w.journee) * interval '1 day' - now())))),
+    'offres', (select jsonb_agg(jsonb_build_object('code', q.code, 'marque', q.marque, 'metier', q.metier, 'couleur', q.couleur, 'condition', q.condition, 'signature', round(v_b * q.cle * v_part), 'prime', round(v_b * q.fois), 'maxi', q.maxi) order by q.code <> 'sur', q.marque)
+      from (select x.* from public.wm_partenaires_def() x order by x.code <> 'sur', public.wm_alea(p_uid::text || w.saison::text || x.code) limit 4) q),
+    'passes', public.wm_partenaires_passes(p_uid));
+end $$;
+create or replace function public.wm_partenaires_passes(p_uid uuid) returns jsonb language sql stable security definer set search_path to 'public' as $$
+  select coalesce(jsonb_agg(jsonb_build_object('saison', p.saison, 'marque', d.marque, 'couleur', d.couleur, 'total', p.signature + p.verse) order by p.saison desc), '[]'::jsonb)
+  from (select * from public.wm_partenaires where user_id = p_uid and clos order by saison desc limit 10) p join public.wm_partenaires_def() d on d.code = p.code $$;
+create or replace function public.wm_partenaires() returns jsonb language sql stable security definer set search_path to 'public' as $$ select public.wm_partenaires_vue(public.wm_joueur()) $$;
+create or replace function public.wm_partenaire_signer(p_code text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); v jsonb; o jsonb; w record; v_s integer;
+begin
+  select studio into v_s from public.wm_labels where user_id = v_uid for update; select * into w from public.wm_monde; v := public.wm_partenaires_vue(v_uid);
+  if (v ->> 'signe')::boolean then raise exception 'Tu as déjà un partenaire pour cette saison.'; end if;
+  select e into o from jsonb_array_elements(v -> 'offres') e where e ->> 'code' = p_code; if o is null then raise exception 'Cette marque ne t''a rien proposé.'; end if;
+  insert into public.wm_partenaires (user_id, saison, code, base, signature) values (v_uid, w.saison, p_code, 1500::bigint * v_s * v_s * v_s, (o ->> 'signature')::bigint);
+  perform public.wm_payer(v_uid, 'partenaires', 'Signature : ' || (o ->> 'marque'), (o ->> 'signature')::bigint);
+  return public.wm_partenaires_vue(v_uid);
+end $$;
+-- Fin de saison : la marque règle ce qu'elle doit (appelée une fois les rangs définitifs)
+create or replace function public.wm_partenaires_clore(p_saison integer, p_t1 timestamptz) returns void language plpgsql security definer set search_path to 'public' as $$
+declare p record; v_n integer; v_a bigint;
+begin
+  for p in select x.*, d.marque, d.fois, d.maxi from public.wm_partenaires x join public.wm_partenaires_def() d on d.code = x.code where x.saison <= p_saison and not x.clos for update of x loop
+    v_n := least(p.maxi, public.wm_partenaire_compte(p.user_id, p.code, p.signe_le, p_t1, p.saison)); v_a := round(p.base * p.fois) * v_n;
+    update public.wm_partenaires set clos = true, verse = v_a where user_id = p.user_id and saison = p.saison;
+    if v_a > 0 then perform public.wm_payer(p.user_id, 'partenaires', p.marque || ' : primes de la saison ' || p.saison, v_a); end if;
+    if p.maxi > 0 then perform public.wm_message_ajouter(p.user_id, p.marque, case when v_a > 0 then 'Merci pour cette saison' else 'Une saison décevante' end, case when v_a > 0 then 'Objectif atteint ' || v_n || ' fois. Nous te versons ' || v_a || ' € de primes.' else 'Notre objectif n''a pas été atteint : pas de prime cette fois.' end || ' De nouvelles marques t''attendent dans tes finances.'); end if;
   end loop;
 end $$;
 
@@ -2951,10 +3017,10 @@ end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
 do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
-  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier'];
+  'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
   v_nouvelles text[] := array['wm_notoriete_gagner','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore'];
+  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
