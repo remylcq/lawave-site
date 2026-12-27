@@ -1188,6 +1188,7 @@ begin
   if v_n > 0 and exists (select 1 from public.wm_projets q where q.user_id = v_uid) and m.journee <= 3 and not exists (select 1 from public.wm_ambitions q where q.user_id = v_uid and q.saison = m.saison) then v_c := jsonb_build_array(jsonb_build_object('t', 'Fixe ton ambition', 'd', 'Quel classement vises-tu cette saison ?', 'ecran', 'Compétition/Championnat', 'i', 'coupe')) || v_c; end if;
   for c in select p.nom, ct.salaire, ct.revenu_derniere r from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.revenu_derniere > 0 and ct.salaire > ct.revenu_derniere * 1.08 and ct.debut_le < now() - interval '1 hour' order by ct.salaire - ct.revenu_derniere desc limit 1 loop
     v_c := jsonb_build_array(jsonb_build_object('t', c.nom || ' te coûte de l''argent', 'd', 'Son salaire dépasse ses revenus : renégocie.', 'ecran', 'Effectif/Contrats', 'i', 'deficit')) || v_c; end loop;
+  if v_n < public.wm_places(l.studio) and exists (select 1 from public.wm_anciens(v_uid)) then v_c := jsonb_build_array(jsonb_build_object('t', 'Tes anciens artistes sont libres', 'd', 'Rappelle-les d''un geste, avec tous leurs progrès.', 'ecran', 'Effectif', 'i', 'signer')) || v_c; end if;
   if v_n > 0 and l.studio < 6 and l.argent >= public.wm_studio_cout(l.studio) * 1.5 then v_c := jsonb_build_array(jsonb_build_object('t', 'Tu peux déménager', 'd', 'De nouveaux locaux : plus de places, meilleure qualité.', 'ecran', 'Label', 'i', 'locaux')) || v_c; end if;
   if v_n > 0 and not exists (select 1 from public.wm_projets q where q.user_id = v_uid) then v_c := jsonb_build_array(jsonb_build_object('t', 'Enregistre ton premier titre', 'd', 'Un single est prêt en quelques minutes, et ses ventes comptent au championnat.', 'ecran', 'Studio', 'i', 'projet')) || v_c; end if;
   return jsonb_build_object('duel', public.wm_duel_vue(v_uid), 'argent', l.argent, 'notoriete', l.notoriete, 'conseils', (select coalesce(jsonb_agg(e), '[]'::jsonb) from (select e from jsonb_array_elements(v_c) e limit 8) x),
@@ -2072,6 +2073,28 @@ begin
   end;
   return jsonb_build_object('n', v_n, 'passes', v_passes, 'cout', v_cout, 'benefice', round(v_gain), 'argent', (select argent from public.wm_labels where user_id = v_uid), 'projets', case when p_essai then null else public.wm_projets() end);
 end $$;
+-- 16 quaterdecies. Les anciens : ceux dont le contrat est arrivé à terme pendant une longue absence reviennent d'un geste, avec leurs progrès ─────
+create or replace function public.wm_anciens(p_uid uuid) returns table(contrat uuid, artist_id uuid, nom text, niveau integer, salaire integer) language sql stable security definer set search_path to 'public' as $$
+  select x.id, x.artist_id, x.nom, x.niveau, x.sal from (
+    select distinct on (c.artist_id) c.id, c.artist_id, c.fin_motif, c.fin_le, p.nom, p.niveau, greatest(c.salaire, p.salaire)::int sal from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id where c.user_id = p_uid and not c.actif order by c.artist_id, c.fin_le desc, c.cree_le desc) x
+  where x.fin_motif = 'terme' and x.fin_le > now() - interval '30 days' and not exists (select 1 from public.wm_contrats k where k.artist_id = x.artist_id and k.actif) and not exists (select 1 from public.wm_rivaux_artistes r where r.artist_id = x.artist_id)
+  order by x.niveau desc, x.nom $$;
+create or replace function public.wm_rappeler(p_essai boolean default true) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); l record; c record; v_n integer := 0; v_cout bigint := 0; v_noms text[] := '{}'; v_pl integer; v_p integer;
+begin
+  perform public.wm_regler(v_uid);
+  select * into l from public.wm_labels where user_id = v_uid for update;
+  v_pl := public.wm_places(l.studio) - (select count(*) from public.wm_contrats where user_id = v_uid and actif);
+  for c in select * from public.wm_anciens(v_uid) loop
+    exit when v_n >= v_pl; v_p := 6 * c.salaire; continue when v_cout + v_p > l.argent;
+    v_n := v_n + 1; v_cout := v_cout + v_p; v_noms := v_noms || c.nom;
+    if not p_essai then
+      update public.wm_contrats set actif = true, fin_motif = null, auto = true, debut_le = now(), fin_le = now() + greatest(duree_s, 3600) * interval '1 second', salaire = c.salaire, prime = v_p, moral = greatest(moral, 55), forme = greatest(forme, 70), revenu_derniere = 0, hype_le = now(), promo_fin = null, promo_dispo = now(), scene_dispo = now() where id = c.contrat;
+      perform public.wm_payer(v_uid, 'signature', 'Retour de ' || c.nom, -v_p);
+    end if;
+  end loop;
+  return jsonb_build_object('n', v_n, 'cout', v_cout, 'noms', array_to_string(v_noms[1:4], ', ') || case when v_n > 4 then '…' else '' end, 'argent', (select argent from public.wm_labels where user_id = v_uid));
+end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -2122,8 +2145,8 @@ begin
   end if;
 
   -- Renouvellement automatique : un contrat échu repart pour la même durée contre la prime habituelle (six minutes de salaire).
-  -- Au-delà de 48 h sans visite, plus rien n'est renouvelé : les artistes redeviennent libres pour les autres labels.
-  if v_label.vu_le > v_now - interval '48 hours' then
+  -- Au-delà de 7 jours sans visite, plus rien n'est renouvelé : les artistes redeviennent libres pour les autres labels.
+  if v_label.vu_le > v_now - interval '7 days' then
     for v_ct in
       select c.id, c.salaire, c.fin_le, c.duree_s, p.nom from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id
       where c.user_id = p_uid and c.actif and c.auto and c.fin_le <= v_now order by c.id
@@ -2524,7 +2547,7 @@ begin
   select * into v_label from public.wm_labels where user_id = v_uid;
   if not found then raise exception 'Crée d''abord ton label.'; end if;
   return jsonb_build_object(
-    'places', public.wm_places(v_label.studio), 'studio', v_label.studio, 'argent', v_label.argent,
+    'places', public.wm_places(v_label.studio), 'studio', v_label.studio, 'argent', v_label.argent, 'anciens', (select count(*) from public.wm_anciens(v_uid)),
     'masse_salariale', coalesce((select sum(c.salaire) from public.wm_contrats c where c.user_id = v_uid and c.actif), 0),
     'artistes', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -3401,11 +3424,11 @@ begin
 end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
-do $$ declare f record; v_ouvertes text[] := array['wm_produire_tous','wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_parcours','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
+do $$ declare f record; v_ouvertes text[] := array['wm_rappeler','wm_produire_tous','wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_parcours','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
   v_nouvelles text[] := array['wm_complicite','wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
+  'wm_anciens','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
