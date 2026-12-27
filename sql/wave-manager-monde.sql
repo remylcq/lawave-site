@@ -2106,6 +2106,7 @@ begin
   delete from public.wm_offres where etat not in ('attente', 'acceptee') and coalesce(clos_le, expire_le) < now() - interval '14 days';
   delete from public.wm_conferences where le < now() - interval '30 days';
   delete from public.wm_collectifs_mur x where x.id < (select min(y.id) from (select k.id from public.wm_collectifs_mur k where k.collectif_id = x.collectif_id order by k.id desc limit 200) y);
+  update public.wm_contrats c set auto = false where c.actif and c.auto and exists (select 1 from public.artists a where a.id = c.artist_id and (coalesce(a.banni, false) or not coalesce(a.francophone, true)));   -- banni du site : le contrat va à son terme, sans reconduction
 end $$;
 -- 16 sexdecies. Les absents : le serveur sort les titres prêts sans attendre leur joueur, et garde le bilan pour son retour ─────
 create or replace function public.wm_rapport_fusion(a jsonb, b jsonb) returns jsonb language sql immutable set search_path to 'public' as $$
@@ -2124,6 +2125,38 @@ begin
   end loop;
   return n;
 end $$;
+-- 16 septdecies. Un artiste retiré du site (supprimé, banni) quitte le jeu sans rien coûter à personne ─────────────────────────────
+create or replace function public.wm_retrait_rendre(p_uid uuid, p_nom text, p_montant bigint, p_texte text) returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  update public.wm_labels set argent = argent + p_montant where user_id = p_uid; if not found then return; end if;
+  insert into public.wm_finances (user_id, categorie, libelle, montant) values (p_uid, 'transferts', p_nom || ' quitte le jeu (somme rendue)', p_montant);
+  perform public.wm_message_ajouter(p_uid, 'Recrutement', p_nom || ' quitte le jeu', p_texte || ' Tes ' || p_montant || ' € te sont rendus.');
+end $$;
+create or replace function public.wm_artiste_retrait() returns trigger language plpgsql security definer set search_path to 'public' as $$
+declare v_id uuid; v_nom text; r record;
+begin
+  if tg_table_name = 'artists' then v_id := (to_jsonb(old) ->> 'id')::uuid; else v_id := (to_jsonb(old) ->> 'artist_id')::uuid; end if;
+  begin                                                                                          -- le jeu ne doit jamais empêcher une suppression sur le site
+    select nom into v_nom from public.wm_profils where artist_id = v_id; v_nom := coalesce(v_nom, 'Un artiste');
+    for r in delete from public.wm_offres where artist_id = v_id and etat = 'attente' returning acheteur, rival_id, montant loop
+      if r.acheteur is not null and r.rival_id is null then perform public.wm_retrait_rendre(r.acheteur, v_nom, r.montant, 'Ton offre est annulée : ' || v_nom || ' n''est plus disponible.'); end if;
+    end loop;
+    for r in delete from public.wm_encheres where artist_id = v_id and etat = 'ouverte' returning meneur, mise loop
+      if r.meneur is not null then perform public.wm_retrait_rendre(r.meneur, v_nom, r.mise, 'L''enchère est annulée : ' || v_nom || ' n''est plus disponible.'); end if;
+    end loop;
+    delete from public.wm_rivaux_artistes where artist_id = v_id;
+    if tg_table_name = 'artists' then
+      for r in select user_id, prime from public.wm_contrats where artist_id = v_id and actif loop
+        perform public.wm_retrait_rendre(r.user_id, v_nom, coalesce(r.prime, 0), v_nom || ' n''est plus disponible et quitte ton label.');
+      end loop;
+    end if;
+  exception when others then raise warning 'wm_artiste_retrait : %', sqlerrm; end;
+  return old;
+end $$;
+drop trigger if exists wm_artiste_retrait on public.artists;
+create trigger wm_artiste_retrait before delete on public.artists for each row execute function public.wm_artiste_retrait();
+drop trigger if exists wm_artiste_retrait on public.wm_profils;
+create trigger wm_artiste_retrait before delete on public.wm_profils for each row execute function public.wm_artiste_retrait();
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
@@ -3461,7 +3494,7 @@ do $$ declare f record; v_ouvertes text[] := array['wm_rappeler','wm_produire_to
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
   v_nouvelles text[] := array['wm_complicite','wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
-  'wm_anciens','wm_menage','wm_rapport_fusion','wm_absents_regler','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
+  'wm_anciens','wm_menage','wm_retrait_rendre','wm_artiste_retrait','wm_rapport_fusion','wm_absents_regler','wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
   for f in select p.oid::regprocedure::text sig, p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public' and p.proname = any (v_ouvertes || v_nouvelles) loop
     execute format('revoke all on function %s from public, anon, authenticated', f.sig);
