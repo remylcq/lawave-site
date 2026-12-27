@@ -356,16 +356,16 @@ begin
     where t.rang <= 50 or t.joueur = v_uid), '[]'::jsonb));
 end $$;
 
--- 8. Championnat ───────────────────────────────────────────────────────────────────────────────────
+-- 8. Championnat (en Garage, le bas du tableau est à la portée d'un joueur de passage) ───────────────────────────────────────────────────────────────────────────────────
 create or replace function public.wm_division_nom(p integer) returns text language sql immutable set search_path to 'public' as $$ select (array['Division Élite','Division Major','Division Nationale','Division Indé','Division Garage'])[p] $$;
 create or replace function public.wm_rival_score(p_rival integer, p_division integer, p_rn integer, p_cle text, p_frac numeric) returns bigint language sql immutable set search_path to 'public' as $$
-  select round((array[60000000, 13000000, 2800000, 450000, 60000])[p_division] * exp(0.75 * (5.5 - p_rn) / 4.5 + (public.wm_alea(p_cle || ':' || p_rival) - 0.5) * 1.7)
+  select round((array[60000000, 13000000, 2800000, 450000, 60000])[p_division] * exp(case when p_division = 5 and p_rn > 5 then 2.0 else 0.75 end * (5.5 - p_rn) / 4.5 + (public.wm_alea(p_cle || ':' || p_rival) - 0.5) * 1.7)
     * power(greatest(0, least(1, p_frac)), 0.7 + 0.7 * public.wm_alea(p_cle || 'c' || p_rival)))::bigint $$;
 create or replace function public.wm_ligue_vue(p_saison integer, p_division integer, p_groupe integer, p_t timestamptz) returns table(id bigint, user_id uuid, rival_id integer, points integer, total bigint, jour bigint, jours jsonb, rang bigint) language sql stable security definer set search_path to 'public' as $$
   with m as (select cloture_le, journee from public.wm_monde),
-  g as (select l.*, row_number() over (partition by (l.user_id is null) order by r.force desc nulls last, l.id)::int rn from public.wm_ligue l left join public.wm_rivaux r on r.id = l.rival_id where l.saison = p_saison and l.division = p_division and l.groupe = p_groupe),
+  g as (select l.*, row_number() over (partition by (l.user_id is null) order by r.force desc nulls last, l.id)::int rn, count(*) over (partition by (l.user_id is null))::int nb from public.wm_ligue l left join public.wm_rivaux r on r.id = l.rival_id where l.saison = p_saison and l.division = p_division and l.groupe = p_groupe),
   s as (select g.*, case when g.user_id is not null then public.wm_score_joueur(g.user_id, m.cloture_le - interval '1 day', least(p_t, m.cloture_le))
-         else public.wm_rival_score(g.rival_id, p_division, g.rn, p_saison || ':' || m.journee || ':' || p_groupe, (extract(epoch from (least(p_t, m.cloture_le) - m.cloture_le + interval '1 day')) / 86400.0)::numeric) end jour from g, m)
+         else public.wm_rival_score(g.rival_id, p_division, case when p_division = 5 and g.nb - g.rn < 3 then 9 - (g.nb - g.rn) else g.rn end, p_saison || ':' || m.journee || ':' || p_groupe, (extract(epoch from (least(p_t, m.cloture_le) - m.cloture_le + interval '1 day')) / 86400.0)::numeric) end jour from g, m)
   select s.id, s.user_id, s.rival_id, s.points, s.total, s.jour, s.jours, row_number() over (order by s.points desc, s.total + s.jour desc, s.id) from s $$;
 create or replace function public.wm_ligue_groupe_creer(p_saison integer, p_division integer, p_groupe integer) returns void language sql security definer set search_path to 'public' as $$
   insert into public.wm_ligue (saison, division, groupe, rival_id) select p_saison, p_division, p_groupe, r.id from public.wm_rivaux r where r.division = p_division
