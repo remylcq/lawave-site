@@ -2079,7 +2079,7 @@ end $$;
 -- 16 quaterdecies. Les anciens : ceux dont le contrat est arrivé à terme pendant une longue absence reviennent d'un geste, avec leurs progrès ─────
 create or replace function public.wm_anciens(p_uid uuid) returns table(contrat uuid, artist_id uuid, nom text, niveau integer, salaire integer) language sql stable security definer set search_path to 'public' as $$
   select x.id, x.artist_id, x.nom, x.niveau, x.sal from (
-    select distinct on (c.artist_id) c.id, c.artist_id, c.fin_motif, c.fin_le, p.nom, p.niveau, greatest(c.salaire, p.salaire)::int sal from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id where c.user_id = p_uid and not c.actif order by c.artist_id, c.fin_le desc, c.cree_le desc) x
+    select distinct on (c.artist_id) c.id, c.artist_id, c.fin_motif, c.fin_le, p.nom, p.niveau, least(c.salaire, p.salaire)::int sal from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id where c.user_id = p_uid and not c.actif order by c.artist_id, c.fin_le desc, c.cree_le desc) x
   where x.fin_motif = 'terme' and x.fin_le > now() - interval '30 days' and not exists (select 1 from public.wm_contrats k where k.artist_id = x.artist_id and k.actif) and not exists (select 1 from public.wm_rivaux_artistes r where r.artist_id = x.artist_id)
   order by x.niveau desc, x.nom $$;
 create or replace function public.wm_rappeler(p_essai boolean default true) returns jsonb language plpgsql security definer set search_path to 'public' as $$
