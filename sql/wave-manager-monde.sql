@@ -938,7 +938,7 @@ end $$;
 -- 13. Installations ────────────────────────────────────────────────────────────────────────────────
 create or replace function public.wm_inst_def() returns table(ord integer, code text, nom text, descr text, effet text) language sql immutable set search_path to 'public' as $$
   values (1,'enregistrement','Cabine et console','Du matériel qui s''entend à la première écoute.','+0,6 de qualité des sorties'),(2,'repetition','Salle de répétition','Un lieu pour travailler vraiment.','+6 % d''XP d''entraînement'),(3,'detente','Espace détente','On y reste, on y revient.','+1,2 de moral visé'),
-         (4,'merch','Boutique du label','Vêtements, vinyles, affiches.','+4 % de revenus, +8 % de boutique en concert'),(5,'communication','Pôle communication','Photos, vidéos, relations médias.','+0,6 de hype à chaque sortie'),(6,'formation','Centre de formation','Des coachs et du temps pour aller plus loin.','+1 de potentiel pour tout l''effectif') $$;
+         (4,'merch','Boutique du label','Vêtements, vinyles, affiches.','+4 % de revenus, +8 % de merch'),(5,'communication','Pôle communication','Photos, vidéos, relations médias.','+0,6 de hype à chaque sortie'),(6,'formation','Centre de formation','Des coachs et du temps pour aller plus loin.','+1 de potentiel pour tout l''effectif') $$;
 create or replace function public.wm_inst_prix(p_niveau integer) returns bigint language sql immutable set search_path to 'public' as $$ select (round(3000 * power(3.1, p_niveau - 1) / 500) * 500)::bigint $$;
 create or replace function public.wm_locaux() returns jsonb language plpgsql security definer set search_path to 'public' as $$
 declare v_uid uuid := public.wm_joueur(); l record;
@@ -1154,7 +1154,7 @@ begin
   select count(*) into v_n from public.wm_contrats where user_id = v_uid and actif;
   if v_n = 0 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Signe ton premier artiste', 'd', 'Un label sans artiste ne rapporte rien.', 'ecran', 'Recrutement', 'i', 'signer'));
   else
-    for c in select p.nom, p.artist_id from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and not exists (select 1 from public.wm_projets x where x.user_id = v_uid and x.artist_id = ct.artist_id and x.etat = 'production') order by p.niveau desc limit 2 loop
+    for c in select p.nom, p.artist_id from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and exists (select 1 from public.wm_projets q where q.user_id = v_uid) and not exists (select 1 from public.wm_projets x where x.user_id = v_uid and x.artist_id = ct.artist_id and x.etat = 'production') order by p.niveau desc limit 2 loop
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', c.nom || ' n''a pas de projet', 'd', 'Lance un titre : les ventes comptent pour la journée.', 'ecran', 'Studio', 'artiste', c.artist_id, 'i', 'projet')); end loop;
     for c in select p.nom, ct.hype from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.scene_dispo <= now() and ct.forme >= 60 and ct.hype >= 20 order by ct.hype desc limit 1 loop
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', c.nom || ' peut monter sur scène', 'd', 'Hype à ' || round(c.hype) || ' : c''est le bon moment.', 'ecran', 'Concerts', 'i', 'concert')); end loop;
