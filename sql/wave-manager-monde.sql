@@ -1139,7 +1139,11 @@ begin
     if l.notoriete >= public.wm_notoriete_max(l.division) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Réputation au plafond', 'd', 'En ' || public.wm_division_nom(l.division) || ', elle s''arrête à ' || public.wm_notoriete_max(l.division) || ' : vise la montée.', 'ecran', 'Compétition/Championnat', 'i', 'coupe')); end if;
     if v_n < public.wm_places(l.studio) then v_c := v_c || jsonb_build_array(jsonb_build_object('t', (public.wm_places(l.studio) - v_n) || case when public.wm_places(l.studio) - v_n > 1 then ' places libres' else ' place libre' end, 'd', 'Agrandis ton effectif.', 'ecran', 'Recrutement', 'i', 'signer')); end if;
   end if;
+  if v_n > 0 and g.saison is not null and not exists (select 1 from public.wm_conferences q where q.user_id = v_uid and q.saison = m.saison and q.journee = m.journee and jsonb_array_length(q.points) >= 3) then
+    v_c := jsonb_build_array(jsonb_build_object('t', 'Conférence de presse', 'd', 'Trois questions sur l''actualité de ton label.', 'ecran', 'Presse', 'i', 'presse')) || v_c; end if;
   if v_n > 0 and m.journee <= 3 and not exists (select 1 from public.wm_ambitions q where q.user_id = v_uid and q.saison = m.saison) then v_c := jsonb_build_array(jsonb_build_object('t', 'Fixe ton ambition', 'd', 'Quel classement vises-tu cette saison ?', 'ecran', 'Compétition/Championnat', 'i', 'coupe')) || v_c; end if;
+  for c in select p.nom, ct.salaire, ct.revenu_derniere r from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.revenu_derniere > 0 and ct.salaire > ct.revenu_derniere * 1.08 and ct.debut_le < now() - interval '1 hour' order by ct.salaire - ct.revenu_derniere desc limit 1 loop
+    v_c := jsonb_build_array(jsonb_build_object('t', c.nom || ' te coûte de l''argent', 'd', 'Son salaire dépasse ce que rapportent ses titres : renégocie.', 'ecran', 'Effectif/Contrats', 'i', 'deficit')) || v_c; end loop;
   if v_n > 0 and l.studio < 6 and l.argent >= public.wm_studio_cout(l.studio) * 1.5 then v_c := jsonb_build_array(jsonb_build_object('t', 'Tu peux déménager', 'd', 'De nouveaux locaux : plus de places, meilleure qualité.', 'ecran', 'Label', 'i', 'locaux')) || v_c; end if;
   return jsonb_build_object('argent', l.argent, 'notoriete', l.notoriete, 'conseils', (select coalesce(jsonb_agg(e), '[]'::jsonb) from (select e from jsonb_array_elements(v_c) e limit 8) x),
     'saison', m.saison, 'journee', m.journee, 'cloture_s', greatest(0, round(extract(epoch from (m.cloture_le - now())))), 'division_nom', public.wm_division_nom(l.division), 'rang', v_rang,
@@ -1825,7 +1829,7 @@ create or replace function public.wm_ambitions_def() returns table(code text, no
 create or replace function public.wm_ambition_vue(p_uid uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
 declare w record; x record; d record; v_s integer; v_b bigint; v_r integer := public.wm_mon_rang(p_uid);
 begin
-  select * into w from public.wm_monde; select studio into v_s from public.wm_labels where user_id = p_uid; v_b := 1500::bigint * v_s * v_s * v_s;
+  select * into w from public.wm_monde; select division into v_s from public.wm_labels where user_id = p_uid; v_b := round(public.wm_recompense(coalesce(v_s, 5), 1) / 12.0);
   select * into x from public.wm_ambitions where user_id = p_uid and saison = w.saison;
   if found then
     select * into d from public.wm_ambitions_def() q where q.code = x.code;
@@ -1838,11 +1842,11 @@ create or replace function public.wm_ambition() returns jsonb language sql stabl
 create or replace function public.wm_ambition_choisir(p_code text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
 declare v_uid uuid := public.wm_joueur(); w record; v_s integer;
 begin
-  select studio into v_s from public.wm_labels where user_id = v_uid for update; select * into w from public.wm_monde;
+  select division into v_s from public.wm_labels where user_id = v_uid for update; select * into w from public.wm_monde;
   if not exists (select 1 from public.wm_ambitions_def() where code = p_code) then raise exception 'Cette ambition n''existe pas.'; end if;
   if w.journee > 3 then raise exception 'L''ambition s''annonce pendant les trois premières journées.'; end if;
   if exists (select 1 from public.wm_ambitions where user_id = v_uid and saison = w.saison) then raise exception 'Ton ambition est déjà annoncée pour cette saison.'; end if;
-  insert into public.wm_ambitions (user_id, saison, code, base) values (v_uid, w.saison, p_code, 1500::bigint * v_s * v_s * v_s);
+  insert into public.wm_ambitions (user_id, saison, code, base) values (v_uid, w.saison, p_code, round(public.wm_recompense(coalesce(v_s, 5), 1) / 12.0));
   return public.wm_ambition_vue(v_uid);
 end $$;
 -- Fin de saison : on tient les comptes (appelée une fois les rangs définitifs)
@@ -1858,6 +1862,106 @@ begin
       case when v_ok then 'Tu avais annoncé : « ' || x.nom || ' ». C''est fait. Prime : ' || (x.base * x.fois) || ' €, réputation +' || x.gain || '.'
       else 'Tu avais annoncé : « ' || x.nom || ' ». Ce n''est pas pour cette fois.' || case when x.perte > 0 then ' Ta réputation perd ' || x.perte || '.' else '' end || ' La nouvelle saison commence : fixe un nouvel objectif.' end);
   end loop;
+end $$;
+-- 16 undecies. La conférence de presse : une par journée, trois questions tirées de la situation réelle du label ─────────────
+create table if not exists public.wm_conferences (
+  user_id uuid not null references auth.users(id) on delete cascade, saison integer not null, journee integer not null, media integer not null,
+  questions jsonb not null, points jsonb not null default '[]', le timestamptz not null default now(), primary key (user_id, saison, journee)
+);
+alter table public.wm_conferences enable row level security;
+revoke all on public.wm_conferences from anon, authenticated;
+create or replace function public.wm_medias_def() returns table(id integer, nom text, detail text, aime text) language sql immutable set search_path to 'public' as $$ values
+  (0, 'Le Quotidien des Ondes', 'Un journal exigeant. On y respecte les réponses directes.', 'franc'),
+  (1, 'Radio Méridien', 'Une matinale grand public. On y aime la simplicité.', 'modeste'),
+  (2, 'Backstage Hebdo', 'Un magazine à sensation. On y guette la petite phrase.', 'piquant'),
+  (3, 'La Revue du Sillon', 'Un mensuel de passionnés. On y déteste la langue de bois.', 'franc'),
+  (4, 'Télé Corniche', 'Une chaîne locale chaleureuse. On y préfère les gens accessibles.', 'modeste'),
+  (5, 'Refrain Choc', 'Un site qui vit du buzz. On y attend du répondant.', 'piquant') $$;
+-- Chaque question a une réponse par ton, et un ton qui passe mal quel que soit le média.
+create or replace function public.wm_presse_def() returns table(code text, question text, franc text, modeste text, piquant text, piege text) language sql immutable set search_path to 'public' as $$ values
+  ('haut', '{label} est {rang} de {division}. Vous vous voyez déjà en haut ?', 'Oui. On a travaillé pour ça et on compte y rester.', 'Rien n''est joué, il reste des journées et de beaux labels derrière nous.', 'Demandez plutôt aux autres s''ils nous voient encore.', ''),
+  ('milieu', 'Une {rang} place : est-ce suffisant pour un label comme le vôtre ?', 'Non. On vise plus haut et on sait ce qui nous manque.', 'C''est honnête. On avance à notre rythme.', 'Regardez bien le classement, il va changer très vite.', ''),
+  ('bas', '{label} est {rang}. Faut-il s''inquiéter ?', 'La situation est difficile. J''en prends la responsabilité.', 'On apprend. Le public nous soutient et ça compte.', 'Ceux qui nous enterrent vont devoir ranger leurs pelles.', 'piquant'),
+  ('rival', '{rival} vous devance de {ecart}. Un mot pour eux ?', 'Ils font du bon travail. À nous d''en faire un meilleur.', 'Bravo à eux, on suit leur parcours avec respect.', 'Qu''ils profitent de la vue, on arrive.', ''),
+  ('sortie_bien', '« {titre} » de {artiste} est salué par la critique. Votre secret ?', 'Du temps, des moyens et une vraie exigence en studio.', 'Tout le mérite revient à {artiste} et à l''équipe.', 'Le secret ? Avoir de meilleures oreilles que la concurrence.', 'piquant'),
+  ('sortie_mal', '« {titre} » de {artiste} a reçu un accueil mitigé. Que s''est-il passé ?', 'On l''a sorti trop vite. On ne refera pas la même erreur.', 'Tout le monde n''a pas aimé, et on l''entend.', 'La critique s''est déjà trompée, elle a l''habitude.', 'piquant'),
+  ('concert_bien', 'On parle encore du concert de {artiste} à {lieu}. Vous y étiez ?', 'Bien sûr. C''est exactement le niveau que j''attends sur scène.', 'Au fond de la salle, et j''ai chanté avec tout le monde.', 'Ceux qui n''y étaient pas font déjà semblant d''y avoir été.', ''),
+  ('concert_mal', 'La soirée de {artiste} à {lieu} n''a pas convaincu. Un regret ?', 'Oui. La préparation n''était pas au niveau.', 'On remercie surtout les gens qui se sont déplacés.', 'La sonorisation, peut-être. Ou les journalistes.', 'piquant'),
+  ('ambition', 'Votre objectif annoncé : « {ambition} ». Toujours d''actualité ?', 'Plus que jamais. Un objectif, ça se tient.', 'On fera de notre mieux, le reste ne dépend pas que de nous.', 'On me reparlera de cette question à la fin de la saison.', 'modeste'),
+  ('moral', 'On dit l''ambiance tendue autour de {artiste}. Est-ce vrai ?', 'Il y a eu des désaccords. On se parle, et ça avance.', 'Chacun a ses hauts et ses bas, on s''épaule.', 'Vos sources écoutent aux mauvaises portes.', 'franc'),
+  ('metier', 'Qu''est-ce qui fait un bon label, selon vous ?', 'Des choix clairs, même quand ils déplaisent.', 'Des gens qui s''écoutent, tout simplement.', 'Un patron qui répond aux conférences de presse.', ''),
+  ('stream', 'Les plateformes ont-elles tué l''album ?', 'Non. Un mauvais album se tue très bien tout seul.', 'Chacun écoute comme il veut, et c''est tant mieux.', 'L''album va bien. Ce sont les playlists qui sentent le renfermé.', ''),
+  ('jeunes', 'Que cherchez-vous chez un jeune talent ?', 'Du caractère. La technique, ça s''apprend.', 'Une sincérité qui me touche, je n''ai pas de recette.', 'Quelqu''un que les autres labels regretteront.', ''),
+  ('argent', 'La musique est-elle devenue une affaire d''argent ?', 'Il en faut pour créer. Le nier serait mentir.', 'Pour nous, ça commence toujours par une chanson.', 'Si c''était le cas, je ferais un autre métier.', 'piquant'),
+  ('ville', 'Que retiendra-t-on de {label} dans dix ans ?', 'Un catalogue solide, dont on n''aura pas à rougir.', 'Quelques refrains que les gens fredonnent encore, j''espère.', 'Dans dix ans ? C''est vous qui viendrez me demander une place.', ''),
+  ('public', 'Un message pour le public qui vous suit ?', 'Soyez exigeants avec nous, ça nous fait progresser.', 'Merci, sincèrement. Sans vous, il n''y a rien.', 'Montez le son, les voisins finiront par aimer.', '') $$;
+create or replace function public.wm_conf_tour(p_q jsonb, p_texte text) returns text language plpgsql immutable set search_path to 'public' as $$
+declare k text; v text := p_texte; begin
+  for k in select jsonb_object_keys(p_q) loop v := replace(v, '{' || k || '}', coalesce(p_q ->> k, '')); end loop; return v; end $$;
+create or replace function public.wm_conference_vue(p_uid uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare m record; c record; d record; p record; q jsonb; n integer;
+begin
+  select * into m from public.wm_monde; select * into c from public.wm_conferences where user_id = p_uid and saison = m.saison and journee = m.journee;
+  if not found then return jsonb_build_object('ouverte', false); end if;
+  select * into p from public.wm_medias_def() x where x.id = c.media; n := jsonb_array_length(c.points);
+  if n >= 3 then return jsonb_build_object('ouverte', false, 'media', p.nom, 'detail', p.detail, 'n', 3); end if;
+  q := c.questions -> n; select * into d from public.wm_presse_def() x where x.code = q ->> 'code';
+  return jsonb_build_object('ouverte', true, 'media', p.nom, 'detail', p.detail, 'n', n, 'question', public.wm_conf_tour(q, d.question),
+    'reponses', (select jsonb_agg(jsonb_build_object('ton', x.t, 'texte', public.wm_conf_tour(q, x.r)) order by md5(p_uid::text || d.code || x.t || m.journee)) from (values ('franc', d.franc), ('modeste', d.modeste), ('piquant', d.piquant)) x(t, r)));
+end $$;
+create or replace function public.wm_conference() returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record; l record; g record; r record; s record; k record; v_rang integer; q jsonb := '[]'; v_base jsonb; v_sel jsonb; v_amb text;
+begin
+  select * into m from public.wm_monde; select * into l from public.wm_labels where user_id = v_uid;
+  if not found or not exists (select 1 from public.wm_contrats where user_id = v_uid and actif) then return jsonb_build_object('ouverte', false); end if;
+  if not exists (select 1 from public.wm_conferences where user_id = v_uid and saison = m.saison and journee = m.journee) then
+    v_rang := public.wm_mon_rang(v_uid); select * into g from public.wm_ligue where saison = m.saison and user_id = v_uid;
+    v_base := jsonb_build_object('label', l.nom, 'rang', case when v_rang = 1 then '1re' else v_rang || 'e' end, 'division', public.wm_division_nom(l.division));
+    q := q || jsonb_build_array(v_base || jsonb_build_object('p', 1, 'code', case when v_rang <= 3 then 'haut' when v_rang <= 7 then 'milieu' else 'bas' end));
+    if v_rang > 1 then
+      select coalesce(b.nom, z.nom) nom, x.points into r from public.wm_ligue_vue(g.saison, g.division, g.groupe, now()) x left join public.wm_labels b on b.user_id = x.user_id left join public.wm_rivaux z on z.id = x.rival_id where x.rang = v_rang - 1 limit 1;
+      select x.points into k from public.wm_ligue_vue(g.saison, g.division, g.groupe, now()) x where x.user_id = v_uid;
+      if r.nom is not null and r.points > k.points then q := q || jsonb_build_array(v_base || jsonb_build_object('p', 2, 'code', 'rival', 'rival', r.nom, 'ecart', (r.points - k.points) || case when r.points - k.points > 1 then ' points' else ' point' end)); end if;
+    end if;
+    select x.titre, x.qualite, p.nom into s from public.wm_projets x join public.wm_profils p on p.artist_id = x.artist_id where x.user_id = v_uid and x.etat = 'sorti' and x.sortie_le > now() - interval '30 hours' and (x.qualite >= 60 or x.qualite < 45) order by x.sortie_le desc limit 1;
+    if found then q := q || jsonb_build_array(v_base || jsonb_build_object('p', 1, 'code', case when s.qualite >= 60 then 'sortie_bien' else 'sortie_mal' end, 'titre', s.titre, 'artiste', s.nom)); end if;
+    select x.note, p.nom, sl.nom lieu into s from public.wm_concerts x join public.wm_profils p on p.artist_id = x.artist_id join public.wm_salles() sl on sl.code = x.salle where x.user_id = v_uid and x.etat = 'fini' and x.fin_le > now() - interval '30 hours' and (x.note >= 7 or x.note < 5) order by x.fin_le desc limit 1;
+    if found then q := q || jsonb_build_array(v_base || jsonb_build_object('p', 1, 'code', case when s.note >= 7 then 'concert_bien' else 'concert_mal' end, 'artiste', s.nom, 'lieu', s.lieu)); end if;
+    select d.nom into v_amb from public.wm_ambitions a join public.wm_ambitions_def() d on d.code = a.code where a.user_id = v_uid and a.saison = m.saison;
+    if v_amb is not null then q := q || jsonb_build_array(v_base || jsonb_build_object('p', 2, 'code', 'ambition', 'ambition', v_amb)); end if;
+    select p.nom into s from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id where c.user_id = v_uid and c.actif and c.moral < 45 order by c.moral limit 1;
+    if found then q := q || jsonb_build_array(v_base || jsonb_build_object('p', 1, 'code', 'moral', 'artiste', s.nom)); end if;
+    q := q || (select jsonb_agg(v_base || jsonb_build_object('p', 3, 'code', x)) from unnest(array['metier', 'stream', 'jeunes', 'argent', 'ville', 'public']) x);
+    -- Deux questions d'actualité au plus, puis une question de fond, dans un ordre propre à la journée
+    with t as (select x.e, (x.e ->> 'p')::int p, row_number() over (partition by (x.e ->> 'p')::int = 3 order by (x.e ->> 'p')::int, md5(v_uid::text || m.saison || '/' || m.journee || (x.e ->> 'code'))) num from jsonb_array_elements(q) x(e))
+      select jsonb_agg(e - 'p' order by p, num) into v_sel from (select * from t where (p < 3 and num <= 2) or p = 3 order by p, num limit 3) y;
+    insert into public.wm_conferences (user_id, saison, journee, media, questions) values (v_uid, m.saison, m.journee, (hashtext(v_uid::text || m.saison || '/' || m.journee) & 2147483647) % 6, v_sel) on conflict do nothing;
+  end if;
+  return public.wm_conference_vue(v_uid);
+end $$;
+create or replace function public.wm_conference_repondre(p_ton text) returns jsonb language plpgsql security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); m record; c record; q jsonb; d record; p record; n integer; v_s integer; v_h integer; v_r integer := 0; v_t text; v_somme integer; v_rep text; v_nom text;
+begin
+  perform public.wm_regler(v_uid); select * into m from public.wm_monde;
+  select * into c from public.wm_conferences where user_id = v_uid and saison = m.saison and journee = m.journee for update;
+  if not found then raise exception 'La conférence est terminée. La suivante a lieu à la prochaine journée.'; end if;
+  n := jsonb_array_length(c.points); if n >= 3 then raise exception 'La conférence est terminée. La suivante a lieu à la prochaine journée.'; end if;
+  if p_ton is null or p_ton not in ('franc', 'modeste', 'piquant') then raise exception 'Choisis une réponse.'; end if;
+  q := c.questions -> n; select * into d from public.wm_presse_def() x where x.code = q ->> 'code'; select * into p from public.wm_medias_def() x where x.id = c.media;
+  v_s := case when d.piege = p_ton then -1 when p.aime = p_ton then 1 else 0 end; v_h := case v_s when 1 then 4 when 0 then 1 else -3 end;
+  v_t := case v_s when 1 then (array['La salle prend des notes : la phrase fera le tour des rédactions.', 'Quelques sourires, et une question de plus qu''on voulait te poser.', 'C''est exactement ce que ce public voulait entendre.'])[1 + n]
+    when 0 then (array['La réponse passe, sans marquer les esprits.', 'On note poliment. Question suivante.', 'Une réponse correcte, qui ne fera pas la une.'])[1 + n]
+    else (array['Un silence gêné. Sur ce sujet, le ton est mal choisi.', 'La phrase est reprise hors contexte dans l''heure.', 'Les visages se ferment : la réponse passe mal.'])[1 + n] end;
+  update public.wm_contrats set hype = greatest(0, least(100, hype + v_h)) where user_id = v_uid and actif;
+  update public.wm_conferences set points = points || to_jsonb(v_s) where user_id = v_uid and saison = m.saison and journee = m.journee;
+  if n = 2 then
+    select v_s + coalesce(sum(x::int), 0) into v_somme from jsonb_array_elements_text(c.points) x; v_r := case when v_somme >= 3 then 2 when v_somme >= 1 then 1 when v_somme <= -1 then -1 else 0 end;
+    if v_r <> 0 then update public.wm_labels set notoriete = greatest(0, notoriete + v_r) where user_id = v_uid; end if;
+    v_rep := case p_ton when 'franc' then d.franc when 'modeste' then d.modeste else d.piquant end; select nom into v_nom from public.wm_labels where user_id = v_uid;
+    if v_somme >= 1 then perform public.wm_actu('presse', v_nom || ' dans ' || p.nom || ' : « ' || public.wm_conf_tour(q, v_rep) || ' »', v_uid); end if;
+  end if;
+  return public.wm_conference_vue(v_uid) || jsonb_build_object('reaction', v_t, 'score', v_s, 'hype', v_h, 'fini', n = 2, 'reput', v_r,
+    'bilan', case when n < 2 then null when v_r = 2 then 'Une conférence parfaite. On en parlera demain.' when v_r = 1 then 'Une bonne conférence, l''image du label en sort grandie.' when v_r = 0 then 'Une conférence sans vague.' else 'Une conférence à oublier.' end);
 end $$;
 
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
@@ -3185,9 +3289,9 @@ begin
 end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
-do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
+do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
-  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
+  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
   'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
