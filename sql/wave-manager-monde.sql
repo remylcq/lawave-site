@@ -1159,8 +1159,12 @@ begin
   select count(*) into v_n from public.wm_contrats where user_id = v_uid and actif;
   if v_n = 0 then v_c := v_c || jsonb_build_array(jsonb_build_object('t', 'Signe ton premier artiste', 'd', 'Un label sans artiste ne rapporte rien.', 'ecran', 'Recrutement', 'i', 'signer'));
   else
+    if (select count(*) from public.wm_contrats ct where ct.user_id = v_uid and ct.actif and exists (select 1 from public.wm_projets q where q.user_id = v_uid) and not exists (select 1 from public.wm_projets x where x.user_id = v_uid and x.artist_id = ct.artist_id and x.etat = 'production')) >= 3 then
+      v_c := v_c || jsonb_build_array(jsonb_build_object('t', (select count(*) from public.wm_contrats ct where ct.user_id = v_uid and ct.actif and exists (select 1 from public.wm_projets q where q.user_id = v_uid) and not exists (select 1 from public.wm_projets x where x.user_id = v_uid and x.artist_id = ct.artist_id and x.etat = 'production')) || ' artistes sans projet', 'd', '« Produire pour tous » les lance d''un seul geste.', 'ecran', 'Studio', 'i', 'projet'));
+    else
     for c in select p.nom, p.artist_id from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and exists (select 1 from public.wm_projets q where q.user_id = v_uid) and not exists (select 1 from public.wm_projets x where x.user_id = v_uid and x.artist_id = ct.artist_id and x.etat = 'production') order by p.niveau desc limit 2 loop
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', c.nom || ' n''a pas de projet', 'd', 'Lance un titre : les ventes comptent pour la journée.', 'ecran', 'Studio', 'artiste', c.artist_id, 'i', 'projet')); end loop;
+    end if;
     for c in select p.nom, ct.hype from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.scene_dispo <= now() and ct.forme >= 60 and ct.hype >= 20 order by ct.hype desc limit 1 loop
       v_c := v_c || jsonb_build_array(jsonb_build_object('t', c.nom || ' peut monter sur scène', 'd', 'Hype à ' || round(c.hype) || ' : c''est le bon moment.', 'ecran', 'Concerts', 'i', 'concert')); end loop;
     for c in select p.nom from public.wm_contrats ct join public.wm_profils p on p.artist_id = ct.artist_id where ct.user_id = v_uid and ct.actif and ct.moral < 40 order by ct.moral limit 1 loop
@@ -2531,7 +2535,7 @@ begin
         'forme', round(c.forme)::int, 'moral', round(c.moral)::int, 'salaire', c.salaire, 'revenu', c.revenu_derniere,
         'restant_s', greatest(0, round(extract(epoch from (c.fin_le - now())))),
         'auto', c.auto, 'promo_s', greatest(0, coalesce(round(extract(epoch from (c.promo_fin - now()))), 0)), 'promo_recharge_s', greatest(0, round(extract(epoch from (c.promo_dispo - now())))), 'promo', c.promo_fin is not null and c.promo_fin > now(),
-        'entrainement', case when c.entrainement is null then null else public.wm_att_nom(c.entrainement) end,
+        'cout_ent', case when public.wm_plafond_points(p.niveau, p.potentiel, c.progres) > 0 then round(p.salaire * (1 + 0.05 * public.wm_progres_total(c.progres)) * 0.2) else 0 end, 'entrainement', case when c.entrainement is null then null else public.wm_att_nom(c.entrainement) end,
         'projet', (select pr.titre from public.wm_projets pr where pr.user_id = v_uid and pr.artist_id = c.artist_id and pr.etat = 'production')
       ) order by p.niveau desc, p.nom)
       from public.wm_contrats c
