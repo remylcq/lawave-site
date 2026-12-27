@@ -517,7 +517,7 @@ begin
   perform public.wm_coupe_tirer(m.saison, m.journee);
   delete from public.wm_rivaux_sorties where sortie_le < now() - interval '9 days';
   update public.wm_monde set tick_le = now();
-  perform public.wm_encheres_cloturer(); perform public.wm_encheres_renouveler(); perform public.wm_rivaux_encherir(); perform public.wm_offres_expirer();
+  perform public.wm_parcours_noter(); perform public.wm_encheres_cloturer(); perform public.wm_encheres_renouveler(); perform public.wm_rivaux_encherir(); perform public.wm_offres_expirer();
   -- Meilleures places des sorties des joueurs
   for x in select t.*, l.nom as label from (select * from public.wm_top_a(true, now()) union all select * from public.wm_top_a(false, now())) t join public.wm_labels l on l.user_id = t.joueur where t.rang <= 50 loop
     select meilleur_rang into i from public.wm_projets where id = x.id;
@@ -2001,6 +2001,41 @@ begin
     'bilan', case when n < 2 then null when v_r = 2 then 'Une conférence parfaite. On en parlera demain.' when v_r = 1 then 'Une bonne conférence, l''image du label en sort grandie.' when v_r = 0 then 'Une conférence sans vague.' else 'Une conférence à oublier.' end);
 end $$;
 
+-- 16 nonies. Le parcours d'un artiste : sa valeur au fil des heures et les moments qui comptent ─────
+create table if not exists public.wm_parcours_points (
+  contrat_id uuid not null references public.wm_contrats(id) on delete cascade, le timestamptz not null default now(),
+  niveau smallint not null, valeur bigint not null, hype smallint not null, primary key (contrat_id, le)
+);
+alter table public.wm_parcours_points enable row level security;
+revoke all on public.wm_parcours_points from anon, authenticated;
+create or replace function public.wm_parcours_noter() returns void language plpgsql security definer set search_path to 'public' as $$
+begin
+  insert into public.wm_parcours_points (contrat_id, niveau, valeur, hype)
+  select c.id, public.wm_niveau_effectif(p.niveau, c.progres), public.wm_valeur(p.salaire, c.progres, c.hype), round(c.hype)
+  from public.wm_contrats c join public.wm_profils p on p.artist_id = c.artist_id
+  where c.actif and not exists (select 1 from public.wm_parcours_points x where x.contrat_id = c.id and x.le > now() - interval '3 hours') on conflict do nothing;
+  delete from public.wm_parcours_points where le < now() - interval '45 days';
+end $$;
+create or replace function public.wm_parcours(p_id uuid) returns jsonb language plpgsql stable security definer set search_path to 'public' as $$
+declare v_uid uuid := public.wm_joueur(); c record; p record;
+begin
+  select * into p from public.wm_profils where artist_id = p_id; if not found then raise exception 'Artiste introuvable.'; end if;
+  select * into c from public.wm_contrats where artist_id = p_id and actif and user_id = v_uid limit 1;
+  return jsonb_build_object(
+    'points', case when c.id is null then '[]'::jsonb else coalesce((select jsonb_agg(jsonb_build_object('s', round(extract(epoch from (now() - x.le))), 'niveau', x.niveau, 'valeur', x.valeur, 'hype', x.hype) order by x.le) from public.wm_parcours_points x where x.contrat_id = c.id), '[]'::jsonb)
+      || jsonb_build_array(jsonb_build_object('s', 0, 'niveau', public.wm_niveau_effectif(p.niveau, c.progres), 'valeur', public.wm_valeur(p.salaire, c.progres, c.hype), 'hype', round(c.hype))) end,
+    'faits', coalesce((select jsonb_agg(jsonb_build_object('quoi', f.quoi, 'titre', f.titre, 'detail', f.detail, 'note', f.note, 's', round(extract(epoch from (now() - f.le)))) order by f.le desc) from (
+      select * from (
+        select 'sortie' quoi, x.titre, case x.type when 'ep' then 'EP' when 'album' then 'Album' else 'Single' end || ' chez ' || l.nom || case when x.meilleur_rang <= 50 then ', ' || x.meilleur_rang || case when x.meilleur_rang = 1 then 'er' else 'e' end || ' du Top 50' else '' end detail, x.qualite::numeric note, x.sortie_le le
+          from public.wm_projets x join public.wm_labels l on l.user_id = x.user_id where x.artist_id = p_id and x.etat = 'sorti'
+        union all select 'sortie', x.titre, case x.type when 'ep' then 'EP' when 'album' then 'Album' else 'Single' end || ' chez ' || r.nom, x.qualite, x.sortie_le from public.wm_rivaux_sorties x join public.wm_rivaux r on r.id = x.rival_id where x.artist_id = p_id
+        union all select 'concert', coalesce(s.nom, x.salle), replace(to_char(x.public, 'FM999,999,999'), ',', ' ') || ' personnes' || case when x.rappel then ', avec rappel' else '' end, x.note * 10, x.fin_le
+          from public.wm_concerts x left join public.wm_salles() s on s.code = x.salle where x.artist_id = p_id and x.etat = 'fini'
+        union all select 'prix', public.wm_prix_nom(x.categorie), case when x.rang = 1 then 'Récompense' else 'Nomination' end || ', saison ' || x.saison, null, (select m.debut_le - (m.saison - x.saison - 1) * interval '7 days' from public.wm_monde m limit 1)
+          from public.wm_prix x where x.artist_id = p_id and x.categorie <> 'label'
+      ) u where u.le is not null order by u.le desc limit 30) f), '[]'::jsonb));
+end $$;
+
 -- 17 bis. Fonctions existantes, raccordées au monde ────────────────────────────────────────────────────
 
 CREATE OR REPLACE FUNCTION public.wm_regler(p_uid uuid)
@@ -3326,9 +3361,9 @@ begin
 end $function$;
 
 -- 18. Droits : seules les fonctions de l'écran sont ouvertes aux joueurs connectés ─────────────────
-do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
+do $$ declare f record; v_ouvertes text[] := array['wm_etat','wm_accueil','wm_actus','wm_top','wm_championnat','wm_palmares','wm_records','wm_entretien','wm_calendrier','wm_parcours','wm_conference','wm_conference_repondre','wm_ambition','wm_ambition_choisir','wm_labels_liste','wm_label_public','wm_logo_enregistrer','wm_projets','wm_projet_apercu','wm_lancer_projet','wm_annuler_projet','wm_sorties_vues','wm_invites',
   'wm_concerts','wm_concert_lancer','wm_concert_jouer','wm_concert_auto','wm_offre_faire','wm_offres','wm_offre_repondre','wm_offre_retirer','wm_missions','wm_mission_lancer','wm_locaux','wm_installer','wm_defi_reclamer','wm_dossiers','wm_dossier_choisir','wm_historique_vue','wm_creer_label','wm_coupe','wm_coupe_match','wm_compo_enregistrer','wm_battles','wm_battle_lancer','wm_tournees','wm_tournee_lancer','wm_collectifs','wm_collectif_creer','wm_collectif_rejoindre','wm_collectif_quitter','wm_collectif_regler','wm_collectif_ecrire','wm_collectif_effacer','wm_collectif_aider','wm_collectif_palier','wm_partenaires','wm_partenaire_signer'];
-  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
+  v_nouvelles text[] := array['wm_notoriete_gagner','wm_records_de','wm_entretien_s','wm_duel_adv','wm_duel_ids','wm_ligue_nom','wm_duel_vue','wm_parcours_noter','wm_medias_def','wm_presse_def','wm_conf_tour','wm_conference_vue','wm_ambitions_def','wm_ambition_vue','wm_ambitions_clore','wm_demande','wm_studio_cout','wm_joueur','wm_alea','wm_places','wm_inst','wm_themes','wm_tendances','wm_bloc','wm_promos','wm_qualite_projet','wm_lassitude','wm_coef_promo','wm_coef_feat','wm_streams','wm_certif','wm_actu','wm_trophee','wm_payer','wm_critiques','wm_titre_auto','wm_valeur','wm_ventes_entre','wm_score_joueur','wm_carriere',
   'wm_rivaux_recruter','wm_rival_sortir','wm_rivaux_encherir','wm_top_a','wm_division_nom','wm_rival_score','wm_rival_notoriete','wm_ligue_vue','wm_ligue_groupe_creer','wm_ligue_inscrire','wm_mon_rang','wm_recompense','wm_journee_clore','wm_saison_clore','wm_monde_tick','wm_logo_valider','wm_feat_cout','wm_salles','wm_affluence','wm_situation','wm_affinite','wm_concert_vue',
   'wm_concert_pas','wm_concert_finir','wm_transferer','wm_offres_expirer','wm_missions_def','wm_missions_regler','wm_decouvert','wm_inst_def','wm_inst_prix','wm_defis_def','wm_defis_mesure','wm_minuit','wm_defis_vue','wm_dossiers_def','wm_dossier_vue','wm_dossier_unite','wm_vie','wm_actus_vue','wm_manche_val','wm_battle_effectif','wm_equipe','wm_manche_nom','wm_affronter','wm_coupe_tours','wm_tour_nom','wm_coupe_tirer','wm_coupe_inscrire','wm_coupe_jouer','wm_cote_label','wm_compo_vue','wm_prix_nom','wm_ceremonie','wm_ceremonie_vue','wm_ville_date','wm_tournees_regler','wm_tournees_vue','wm_potentiel','wm_notoriete_max','wm_labels_plafond','wm_profils_potentiel','wm_collectif_places','wm_collectif_but','wm_collectif_apport','wm_collectif_total','wm_collectifs_vue','wm_collectifs_clore','wm_partenaires_def','wm_partenaire_compte','wm_partenaires_vue','wm_partenaires_passes','wm_partenaires_clore','wm_loyer_min'];
 begin
